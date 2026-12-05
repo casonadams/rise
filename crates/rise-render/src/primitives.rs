@@ -36,6 +36,7 @@ impl Default for MeshLibrary {
             BuildingKind::Mine,
             BuildingKind::Barracks,
             BuildingKind::Library,
+            BuildingKind::Wonder,
         ] {
             meshes.insert(MeshKey::Building(kind), building_mesh(kind));
         }
@@ -109,6 +110,11 @@ fn building_mesh(kind: BuildingKind) -> Mesh {
         BuildingKind::Library => {
             cube(&mut m, 0.5, 0.0, 0.6, 0.5, STONE);
             m.add_pyramid(Vec3::new(0.0, 0.6, 0.0), 0.54, 0.4, ROOF_GOLD);
+        }
+        BuildingKind::Wonder => {
+            cube(&mut m, 0.72, 0.0, 0.16, 0.72, STONE);
+            m.add_pyramid(Vec3::new(0.0, 0.16, 0.0), 0.68, 1.45, ROOF_GOLD);
+            m.add_pyramid(Vec3::new(0.0, 1.4, 0.0), 0.2, 0.3, TEAM);
         }
     }
     m

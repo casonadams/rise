@@ -1,8 +1,9 @@
 use nsh_core::prelude::*;
-use rise_core::{BuildingKind, TechTrack, UnitKind};
+use rise_core::{BuildingKind, TechTrack, UnitKind, WonderKind};
 use rise_render::SelectRect;
 
 use crate::game::{Action, Controller};
+use crate::match_state::BuildChoice;
 use crate::ui::style::{
     BG_PANEL, BG_SECONDARY, TEXT_GOLD, TEXT_MAIN, TEXT_MUTED, button, stat_pill,
 };
@@ -23,31 +24,7 @@ fn top_bar(ctrl: Controller) -> impl IntoElement {
         .px_4()
         .py_2()
         .bg(rgb(BG_PANEL))
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .child(stat_pill("Food", move || {
-                    ctrl.hud.get().resources.food.to_string()
-                }))
-                .child(stat_pill("Timber", move || {
-                    ctrl.hud.get().resources.timber.to_string()
-                }))
-                .child(stat_pill("Metal", move || {
-                    ctrl.hud.get().resources.metal.to_string()
-                }))
-                .child(stat_pill("Wealth", move || {
-                    ctrl.hud.get().resources.wealth.to_string()
-                }))
-                .child(stat_pill("Know", move || {
-                    ctrl.hud.get().resources.knowledge.to_string()
-                }))
-                .child(stat_pill("Pop", move || {
-                    let h = ctrl.hud.get();
-                    format!("{}/{}", h.pop_used, h.pop_cap)
-                })),
-        )
+        .child(resource_strip(ctrl))
         .child(
             view()
                 .flex_row()
@@ -74,6 +51,35 @@ fn top_bar(ctrl: Controller) -> impl IntoElement {
                     ctrl.dispatch(Action::Leave);
                 })),
         )
+}
+
+fn resource_strip(ctrl: Controller) -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .child(stat_pill("Food", move || {
+            ctrl.hud.get().resources.food.to_string()
+        }))
+        .child(stat_pill("Timber", move || {
+            ctrl.hud.get().resources.timber.to_string()
+        }))
+        .child(stat_pill("Metal", move || {
+            ctrl.hud.get().resources.metal.to_string()
+        }))
+        .child(stat_pill("Wealth", move || {
+            ctrl.hud.get().resources.wealth.to_string()
+        }))
+        .child(stat_pill("Know", move || {
+            ctrl.hud.get().resources.knowledge.to_string()
+        }))
+        .child(stat_pill("Pop", move || {
+            let h = ctrl.hud.get();
+            format!("{}/{}", h.pop_used, h.pop_cap)
+        }))
+        .child(stat_pill("WP", move || {
+            ctrl.hud.get().wonder_points.to_string()
+        }))
 }
 
 fn tech_strip(ctrl: Controller) -> impl IntoElement {
@@ -160,8 +166,11 @@ fn bottom_bar(ctrl: Controller) -> impl IntoElement {
                         let h = ctrl.hud.get();
                         if let Some(winner) = h.winner {
                             format!("Victory: {winner}")
-                        } else if let Some(kind) = h.build_mode {
-                            format!("Placing: {} (click in borders, Esc to cancel)", kind.spec().label)
+                        } else if let Some(choice) = h.build_mode {
+                            format!(
+                                "Placing: {} (click in borders, Esc to cancel)",
+                                choice.label()
+                            )
                         } else {
                             format!("Selected: {} ({})", h.selected_label, h.selected_count)
                         }
@@ -171,32 +180,45 @@ fn bottom_bar(ctrl: Controller) -> impl IntoElement {
                     .text_color(rgb(TEXT_MAIN)),
                 )
                 .child(
-                    text("Drag: box-select | Right-click: order | WASD / Shift+drag: pan | Wheel: zoom")
+                    text("Drag: box-select | Right-click: order/rally | WASD: pan | Wheel: zoom")
                         .text_xs()
                         .text_color(rgb(TEXT_MUTED)),
                 ),
         )
-        .child(
-            view()
-                .flex_row()
-                .gap_2()
-                .child(button("+ Citizen", false, move || {
-                    ctrl.dispatch(Action::QueueTrain(UnitKind::Citizen));
-                }))
-                .child(button("+ Hoplite", false, move || {
-                    ctrl.dispatch(Action::QueueTrain(UnitKind::Hoplite));
-                }))
-                .child(button("+ Slinger", false, move || {
-                    ctrl.dispatch(Action::QueueTrain(UnitKind::Slinger));
-                }))
-                .child(button("Build Farm", false, move || {
-                    ctrl.dispatch(Action::StartBuild(BuildingKind::Farm));
-                }))
-                .child(button("Build Barracks", true, move || {
-                    ctrl.dispatch(Action::StartBuild(BuildingKind::Barracks));
-                }))
-                .child(button("Build Library", false, move || {
-                    ctrl.dispatch(Action::StartBuild(BuildingKind::Library));
-                })),
-        )
+        .child(command_buttons(ctrl))
+}
+
+fn command_buttons(ctrl: Controller) -> impl IntoElement {
+    view()
+        .flex_row()
+        .gap_2()
+        .child(button("+ Citizen", false, move || {
+            ctrl.dispatch(Action::QueueTrain(UnitKind::Citizen));
+        }))
+        .child(button("+ Hoplite", false, move || {
+            ctrl.dispatch(Action::QueueTrain(UnitKind::Hoplite));
+        }))
+        .child(button("+ Slinger", false, move || {
+            ctrl.dispatch(Action::QueueTrain(UnitKind::Slinger));
+        }))
+        .child(button("Build Farm", false, move || {
+            ctrl.dispatch(Action::StartBuild(BuildChoice::Building(
+                BuildingKind::Farm,
+            )));
+        }))
+        .child(button("Build Barracks", true, move || {
+            ctrl.dispatch(Action::StartBuild(BuildChoice::Building(
+                BuildingKind::Barracks,
+            )));
+        }))
+        .child(button("Build Library", false, move || {
+            ctrl.dispatch(Action::StartBuild(BuildChoice::Building(
+                BuildingKind::Library,
+            )));
+        }))
+        .child(button("Build Pyramids", false, move || {
+            ctrl.dispatch(Action::StartBuild(BuildChoice::Wonder(
+                WonderKind::Pyramids,
+            )));
+        }))
 }

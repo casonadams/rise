@@ -4,11 +4,11 @@ use std::time::Duration;
 
 use async_channel::{Receiver, Sender};
 use nsh_core::prelude::*;
-use rise_core::{BuildingKind, Command, Nation, TICKS_PER_SECOND, TechTrack, UnitKind};
+use rise_core::{Command, Nation, TICKS_PER_SECOND, TechTrack, UnitKind};
 use rise_net::{RoomCode, SeatInfo};
 use rise_render::SelectRect;
 
-use crate::match_state::{HudState, MatchState};
+use crate::match_state::{BuildChoice, HudState, MatchState};
 use crate::net_session::{NetUpdate, SessionMode, bind_guest, bind_host};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,7 +34,7 @@ pub(crate) enum Action {
     Pan { dx: f32, dy: f32 },
     Zoom { delta: f32 },
     QueueTrain(UnitKind),
-    StartBuild(BuildingKind),
+    StartBuild(BuildChoice),
     Research(TechTrack),
     AdvanceAge,
 }
@@ -296,8 +296,8 @@ fn apply_match_action(ctrl: Controller, m: &mut MatchState, action: &Action) {
             m.camera.zoom_by(factor);
         }
         Action::QueueTrain(kind) => m.queue_train(kind),
-        Action::StartBuild(kind) => {
-            m.build_mode = Some(kind);
+        Action::StartBuild(choice) => {
+            m.build_mode = Some(choice);
             ctrl.hud.set(m.hud());
         }
         Action::Research(track) => m.pending_commands.push(Command::Research(track)),

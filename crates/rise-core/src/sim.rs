@@ -12,6 +12,7 @@ use crate::types::{
     TICKS_PER_SECOND, Tick, UnitKind,
 };
 use crate::vision::{Visibility, VisionGrid};
+use crate::wonder::{WONDER_VICTORY_POINTS, WonderKind};
 
 const DEFAULT_MAP_SIZE: i32 = 48;
 const GATHER_RANGE: i32 = FIXED_SCALE * 2;
@@ -53,9 +54,11 @@ pub struct Building {
     pub id: EntityId,
     pub owner: FactionId,
     pub kind: BuildingKind,
+    pub wonder: Option<WonderKind>,
     pub tile: (i32, i32),
     pub hp: i32,
     pub queue: VecDeque<TrainOrder>,
+    pub rally_point: Option<Vec2>,
 }
 
 impl Building {
@@ -205,9 +208,11 @@ impl World {
                 id,
                 owner,
                 kind,
+                wonder: None,
                 tile,
                 hp: kind.spec().max_hp,
                 queue: VecDeque::new(),
+                rally_point: None,
             },
         );
         id
@@ -247,12 +252,23 @@ impl World {
         active + queued
     }
 
+    pub fn wonder_points(&self, owner: FactionId) -> u16 {
+        self.buildings
+            .values()
+            .filter(|b| b.owner == owner)
+            .filter_map(|b| b.wonder.map(|w| w.spec().points))
+            .sum()
+    }
+
     pub fn population_cap(&self, owner: FactionId) -> u16 {
         let base: u16 = self
             .buildings
             .values()
             .filter(|b| b.owner == owner)
-            .map(|b| b.kind.spec().pop_cap)
+            .map(|b| {
+                let wonder_pop = b.wonder.map_or(0, |w| w.spec().pop_cap_bonus);
+                b.kind.spec().pop_cap + wonder_pop
+            })
             .sum();
         let bonus = self
             .factions
@@ -322,19 +338,65 @@ impl World {
             Command::Gather { units, node } => self.order_gather(actor, units, *node),
             Command::Train { building, kind } => self.try_train(actor, *building, *kind),
             Command::Build { kind, tile } => self.try_build(actor, *kind, *tile),
+            Command::BuildWonder { kind, tile } => self.try_build_wonder(actor, *kind, *tile),
+            Command::SetRally { building, target } => self.set_rally(actor, *building, *target),
             Command::Research(track) => self.try_research(actor, *track),
             Command::AdvanceAge => self.try_advance_age(actor),
         }
     }
 
     fn order_move(&mut self, actor: FactionId, units: &[EntityId], target: Vec2) {
-        let clamped = self.clamp_pos(target);
-        for id in units {
-            if let Some(u) = self.units.get_mut(id)
-                && u.owner == actor
-            {
-                u.order = Order::MoveTo(clamped);
+        let owned: Vec<EntityId> = units
+            .iter()
+            .copied()
+            .filter(|id| self.units.get(id).is_some_and(|u| u.owner == actor))
+            .collect();
+        let cols = (crate::fixed::isqrt_u64(owned.len() as u64) as i32).max(1);
+        let spacing = 750;
+        for (idx, id) in owned.into_iter().enumerate() {
+            let col = (idx as i32) % cols - cols / 2;
+            let row = (idx as i32) / cols - cols / 2;
+            let slot = self.clamp_pos(Vec2::new(
+                target.x + col * spacing,
+                target.y + row * spacing,
+            ));
+            if let Some(u) = self.units.get_mut(&id) {
+                u.order = Order::MoveTo(slot);
             }
+        }
+    }
+
+    fn set_rally(&mut self, actor: FactionId, building_id: EntityId, target: Vec2) {
+        let clamped = self.clamp_pos(target);
+        if let Some(b) = self.buildings.get_mut(&building_id)
+            && b.owner == actor
+        {
+            b.rally_point = Some(clamped);
+        }
+    }
+
+    fn try_build_wonder(&mut self, actor: FactionId, kind: WonderKind, tile: (i32, i32)) {
+        let already_built = self.buildings.values().any(|b| b.wonder == Some(kind));
+        if already_built || !self.can_place_building(actor, BuildingKind::Wonder, tile) {
+            return;
+        }
+        let spec = kind.spec();
+        let eligible = self
+            .factions
+            .get(&actor)
+            .is_some_and(|f| f.age >= spec.min_age && f.resources.can_afford(spec.cost));
+        if !eligible {
+            return;
+        }
+        if let Some(faction) = self.factions.get_mut(&actor)
+            && faction.resources.spend(spec.cost)
+        {
+            let id = self.spawn_building(actor, BuildingKind::Wonder, tile);
+            if let Some(b) = self.buildings.get_mut(&id) {
+                b.wonder = Some(kind);
+            }
+            self.recompute_borders();
+            self.recompute_vision();
         }
     }
 
@@ -493,14 +555,17 @@ impl World {
                     let done = building.queue.pop_front();
                     if let Some(order) = done {
                         let spawn_pos = Vec2::from_tile(building.tile.0 + 2, building.tile.1);
-                        spawned.push((building.owner, order.kind, spawn_pos));
+                        spawned.push((building.owner, order.kind, spawn_pos, building.rally_point));
                     }
                 }
             }
         }
-        for (owner, kind, pos) in spawned {
+        for (owner, kind, pos, rally) in spawned {
             let clamped = self.clamp_pos(pos);
-            self.spawn_unit(owner, kind, clamped);
+            let id = self.spawn_unit(owner, kind, clamped);
+            if let (Some(target), Some(unit)) = (rally, self.units.get_mut(&id)) {
+                unit.order = Order::MoveTo(target);
+            }
         }
     }
 
@@ -660,6 +725,14 @@ impl World {
             .collect();
         if self.factions.len() > 1 && alive.len() == 1 {
             self.winner = Some(alive[0]);
+            return;
+        }
+        if let Some(&fid) = self
+            .factions
+            .keys()
+            .find(|&&f| self.wonder_points(f) >= WONDER_VICTORY_POINTS)
+        {
+            self.winner = Some(fid);
         }
     }
 
@@ -970,5 +1043,97 @@ mod tests {
             .filter(|u| u.owner == FactionId(1) && u.kind == UnitKind::Citizen)
             .count();
         assert_eq!(chinese_citizens, roman_citizens + 1);
+    }
+
+    #[test]
+    fn wonders_are_globally_unique_and_award_points() {
+        let mut world = World::new_skirmish(41, &["Rome", "Egypt"]);
+        for f in world.factions.values_mut() {
+            f.resources = Resources::new(1000, 1000, 1000, 1000, 1000, 0);
+        }
+        let tile0 = world
+            .buildings
+            .values()
+            .find(|b| b.owner == FactionId(0) && b.kind == BuildingKind::City)
+            .unwrap()
+            .tile;
+        let tile1 = world
+            .buildings
+            .values()
+            .find(|b| b.owner == FactionId(1) && b.kind == BuildingKind::City)
+            .unwrap()
+            .tile;
+
+        world.step(&[(
+            FactionId(0),
+            Command::BuildWonder {
+                kind: WonderKind::Pyramids,
+                tile: (tile0.0 + 3, tile0.1),
+            },
+        )]);
+        assert_eq!(world.wonder_points(FactionId(0)), 2);
+
+        world.step(&[(
+            FactionId(1),
+            Command::BuildWonder {
+                kind: WonderKind::Pyramids,
+                tile: (tile1.0 - 3, tile1.1),
+            },
+        )]);
+        assert_eq!(world.wonder_points(FactionId(1)), 0);
+    }
+
+    #[test]
+    fn formation_move_spreads_units_and_rally_orders_trained_units() {
+        let mut world = World::new_skirmish(53, &["Rome"]);
+        let units: Vec<EntityId> = world
+            .units
+            .values()
+            .filter(|u| u.owner == FactionId(0))
+            .map(|u| u.id)
+            .collect();
+        let target = Vec2::from_tile(20, 20);
+        world.step(&[(
+            FactionId(0),
+            Command::Move {
+                units: units.clone(),
+                target,
+            },
+        )]);
+        let orders: Vec<Order> = units.iter().map(|id| world.units[id].order).collect();
+        assert!(orders.len() >= 2 && orders[0] != orders[1]);
+
+        let city = world
+            .buildings
+            .values()
+            .find(|b| b.owner == FactionId(0) && b.kind == BuildingKind::City)
+            .unwrap()
+            .id;
+        let rally = Vec2::from_tile(15, 15);
+        world.step(&[
+            (
+                FactionId(0),
+                Command::SetRally {
+                    building: city,
+                    target: rally,
+                },
+            ),
+            (
+                FactionId(0),
+                Command::Train {
+                    building: city,
+                    kind: UnitKind::Citizen,
+                },
+            ),
+        ]);
+        for _ in 0..UnitKind::Citizen.spec().train_ticks + 2 {
+            world.step(&[]);
+        }
+        assert!(
+            world
+                .units
+                .values()
+                .any(|u| u.order == Order::MoveTo(rally))
+        );
     }
 }

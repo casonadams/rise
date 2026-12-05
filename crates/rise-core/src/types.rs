@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::fixed::{FIXED_SCALE, Vec2};
 use crate::tech::TechTrack;
+use crate::wonder::WonderKind;
 
 pub const TICKS_PER_SECOND: u32 = 20;
 
@@ -237,6 +238,7 @@ pub enum BuildingKind {
     Mine,
     Barracks,
     Library,
+    Wonder,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -251,7 +253,7 @@ pub struct BuildingSpec {
     pub passive_yield: Option<(ResourceKind, i32)>,
 }
 
-const BUILDING_SPECS: [BuildingSpec; 6] = [
+const BUILDING_SPECS: [BuildingSpec; 7] = [
     BuildingSpec {
         label: "City",
         cost: Resources::new(0, 250, 0, 100, 0, 0),
@@ -312,6 +314,16 @@ const BUILDING_SPECS: [BuildingSpec; 6] = [
         vision_radius: 7,
         passive_yield: Some((ResourceKind::Knowledge, 4)),
     },
+    BuildingSpec {
+        label: "Wonder",
+        cost: Resources::new(200, 250, 100, 150, 0, 0),
+        max_hp: 1500,
+        footprint: 3,
+        border_radius: 4,
+        pop_cap: 5,
+        vision_radius: 10,
+        passive_yield: None,
+    },
 ];
 
 impl BuildingKind {
@@ -360,6 +372,14 @@ pub enum Command {
     Build {
         kind: BuildingKind,
         tile: (i32, i32),
+    },
+    BuildWonder {
+        kind: WonderKind,
+        tile: (i32, i32),
+    },
+    SetRally {
+        building: EntityId,
+        target: Vec2,
     },
     Research(TechTrack),
     AdvanceAge,

@@ -2,24 +2,47 @@ use std::collections::VecDeque;
 
 use rise_core::{
     Age, BuildingKind, Command, EntityId, FIXED_SCALE, FactionId, Nation, Resources, TechLevels,
-    UnitKind, World, ai,
+    UnitKind, WonderKind, World, ai,
 };
 use rise_net::{SeatInfo, SeatKind, TICKS_PER_TURN, TurnBatch, build_world_from_seats};
 use rise_render::{IsoCamera, SelectRect};
 #[cfg(target_arch = "wasm32")]
 use rise_render::{PlacementGhost, RenderOverlay};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BuildChoice {
+    Building(BuildingKind),
+    Wonder(WonderKind),
+}
+
+impl BuildChoice {
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Building(kind) => kind.spec().label,
+            Self::Wonder(kind) => kind.spec().label,
+        }
+    }
+
+    pub(crate) const fn building_kind(self) -> BuildingKind {
+        match self {
+            Self::Building(kind) => kind,
+            Self::Wonder(_) => BuildingKind::Wonder,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct HudState {
     pub(crate) resources: Resources,
     pub(crate) age: Age,
     pub(crate) tech: TechLevels,
+    pub(crate) wonder_points: u16,
     pub(crate) pop_used: u16,
     pub(crate) pop_cap: u16,
     pub(crate) tick: u64,
     pub(crate) selected_count: usize,
     pub(crate) selected_label: String,
-    pub(crate) build_mode: Option<BuildingKind>,
+    pub(crate) build_mode: Option<BuildChoice>,
     pub(crate) winner: Option<String>,
 }
 
@@ -29,6 +52,7 @@ impl Default for HudState {
             resources: Resources::starting(),
             age: Age::Ancient,
             tech: TechLevels::default(),
+            wonder_points: 0,
             pop_used: 0,
             pop_cap: 0,
             tick: 0,
@@ -50,7 +74,7 @@ pub(crate) struct MatchState {
     pub(crate) committed_turns: VecDeque<TurnBatch>,
     pub(crate) sub_tick: u64,
     pub(crate) next_submit_turn: u64,
-    pub(crate) build_mode: Option<BuildingKind>,
+    pub(crate) build_mode: Option<BuildChoice>,
     pub(crate) hover_tile: Option<(i32, i32)>,
     pub(crate) select_rect: Option<SelectRect>,
 }
@@ -129,6 +153,7 @@ impl MatchState {
             resources: f.resources,
             age: f.age,
             tech: f.tech,
+            wonder_points: self.world.wonder_points(self.local_faction),
             pop_used: self.world.population_used(self.local_faction),
             pop_cap: self.world.population_cap(self.local_faction),
             tick: self.world.tick.0,
@@ -141,7 +166,8 @@ impl MatchState {
 
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn overlay(&self) -> RenderOverlay {
-        let placement = self.build_mode.zip(self.hover_tile).map(|(kind, tile)| {
+        let placement = self.build_mode.zip(self.hover_tile).map(|(choice, tile)| {
+            let kind = choice.building_kind();
             let valid = self
                 .world
                 .can_place_building(self.local_faction, kind, tile);
@@ -196,13 +222,17 @@ impl MatchState {
             return;
         }
         if button == 0 {
-            if let Some(kind) = self.build_mode {
+            if let Some(choice) = self.build_mode {
                 let tile = world_pos.to_tile();
                 if self
                     .world
-                    .can_place_building(self.local_faction, kind, tile)
+                    .can_place_building(self.local_faction, choice.building_kind(), tile)
                 {
-                    self.pending_commands.push(Command::Build { kind, tile });
+                    let cmd = match choice {
+                        BuildChoice::Building(kind) => Command::Build { kind, tile },
+                        BuildChoice::Wonder(kind) => Command::BuildWonder { kind, tile },
+                    };
+                    self.pending_commands.push(cmd);
                     self.build_mode = None;
                 }
                 return;
@@ -246,6 +276,16 @@ impl MatchState {
             .filter(|id| self.world.units.contains_key(id))
             .collect();
         if units.is_empty() {
+            if let Some(&building) = self
+                .selected
+                .first()
+                .filter(|id| self.world.buildings.contains_key(id))
+            {
+                self.pending_commands.push(Command::SetRally {
+                    building,
+                    target: pos,
+                });
+            }
             return;
         }
         let pick_radius = FIXED_SCALE * 2;
