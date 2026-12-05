@@ -1,5 +1,6 @@
 use nsh_core::prelude::*;
 use rise_core::{BuildingKind, UnitKind};
+use rise_render::SelectRect;
 
 use crate::game::{Action, Controller};
 use crate::ui::style::{BG_PANEL, TEXT_GOLD, TEXT_MAIN, TEXT_MUTED, button, stat_pill};
@@ -82,6 +83,14 @@ fn battlefield(ctrl: Controller) -> impl IntoElement {
                 let button = e.data["button"].as_u64().unwrap_or(0) as u8;
                 ctrl.dispatch(Action::Click { x, y, button });
             }
+            "hover" => {
+                let x = e.data["x"].as_f64().unwrap_or(0.0) as f32;
+                let y = e.data["y"].as_f64().unwrap_or(0.0) as f32;
+                ctrl.dispatch(Action::Hover { x, y });
+            }
+            "box_preview" => ctrl.dispatch(Action::BoxPreview(parse_rect(e))),
+            "box_select" => ctrl.dispatch(Action::BoxSelect(parse_rect(e))),
+            "cancel" => ctrl.dispatch(Action::CancelMode),
             "pan" => {
                 let dx = e.data["dx"].as_f64().unwrap_or(0.0) as f32;
                 let dy = e.data["dy"].as_f64().unwrap_or(0.0) as f32;
@@ -93,6 +102,15 @@ fn battlefield(ctrl: Controller) -> impl IntoElement {
             }
             _ => {}
         })
+}
+
+fn parse_rect(e: &NativeEvent) -> SelectRect {
+    SelectRect {
+        x0: e.data["x0"].as_f64().unwrap_or(0.0) as f32,
+        y0: e.data["y0"].as_f64().unwrap_or(0.0) as f32,
+        x1: e.data["x1"].as_f64().unwrap_or(0.0) as f32,
+        y1: e.data["y1"].as_f64().unwrap_or(0.0) as f32,
+    }
 }
 
 fn bottom_bar(ctrl: Controller) -> impl IntoElement {
@@ -111,6 +129,8 @@ fn bottom_bar(ctrl: Controller) -> impl IntoElement {
                         let h = ctrl.hud.get();
                         if let Some(winner) = h.winner {
                             format!("Victory: {winner}")
+                        } else if let Some(kind) = h.build_mode {
+                            format!("Placing: {} (click in borders, Esc to cancel)", kind.spec().label)
                         } else {
                             format!("Selected: {} ({})", h.selected_label, h.selected_count)
                         }
@@ -120,7 +140,7 @@ fn bottom_bar(ctrl: Controller) -> impl IntoElement {
                     .text_color(rgb(TEXT_MAIN)),
                 )
                 .child(
-                    text("Left-click: select | Right-click: move/gather/attack | Shift+drag: pan | Wheel: zoom")
+                    text("Drag: box-select | Right-click: order | WASD / Shift+drag: pan | Wheel: zoom")
                         .text_xs()
                         .text_color(rgb(TEXT_MUTED)),
                 ),
@@ -139,13 +159,13 @@ fn bottom_bar(ctrl: Controller) -> impl IntoElement {
                     ctrl.dispatch(Action::QueueTrain(UnitKind::Slinger));
                 }))
                 .child(button("Build Farm", false, move || {
-                    ctrl.dispatch(Action::QuickBuild(BuildingKind::Farm));
+                    ctrl.dispatch(Action::StartBuild(BuildingKind::Farm));
                 }))
                 .child(button("Build Barracks", true, move || {
-                    ctrl.dispatch(Action::QuickBuild(BuildingKind::Barracks));
+                    ctrl.dispatch(Action::StartBuild(BuildingKind::Barracks));
                 }))
                 .child(button("Build Library", false, move || {
-                    ctrl.dispatch(Action::QuickBuild(BuildingKind::Library));
+                    ctrl.dispatch(Action::StartBuild(BuildingKind::Library));
                 })),
         )
 }

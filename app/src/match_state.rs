@@ -4,7 +4,9 @@ use rise_core::{
     Age, BuildingKind, Command, EntityId, FIXED_SCALE, FactionId, Resources, UnitKind, World, ai,
 };
 use rise_net::{SeatInfo, SeatKind, TICKS_PER_TURN, TurnBatch, build_world_from_seats};
-use rise_render::IsoCamera;
+use rise_render::{IsoCamera, SelectRect};
+#[cfg(target_arch = "wasm32")]
+use rise_render::{PlacementGhost, RenderOverlay};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct HudState {
@@ -15,6 +17,7 @@ pub(crate) struct HudState {
     pub(crate) tick: u64,
     pub(crate) selected_count: usize,
     pub(crate) selected_label: String,
+    pub(crate) build_mode: Option<BuildingKind>,
     pub(crate) winner: Option<String>,
 }
 
@@ -28,6 +31,7 @@ impl Default for HudState {
             tick: 0,
             selected_count: 0,
             selected_label: "None".into(),
+            build_mode: None,
             winner: None,
         }
     }
@@ -43,6 +47,9 @@ pub(crate) struct MatchState {
     pub(crate) committed_turns: VecDeque<TurnBatch>,
     pub(crate) sub_tick: u64,
     pub(crate) next_submit_turn: u64,
+    pub(crate) build_mode: Option<BuildingKind>,
+    pub(crate) hover_tile: Option<(i32, i32)>,
+    pub(crate) select_rect: Option<SelectRect>,
 }
 
 impl MatchState {
@@ -71,6 +78,9 @@ impl MatchState {
             committed_turns: VecDeque::new(),
             sub_tick: 0,
             next_submit_turn: 0,
+            build_mode: None,
+            hover_tile: None,
+            select_rect: None,
         }
     }
 
@@ -126,16 +136,72 @@ impl MatchState {
             tick: self.world.tick.0,
             selected_count: self.selected.len(),
             selected_label,
+            build_mode: self.build_mode,
             winner,
         }
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn overlay(&self) -> RenderOverlay {
+        let placement = self.build_mode.zip(self.hover_tile).map(|(kind, tile)| {
+            let valid = self
+                .world
+                .can_place_building(self.local_faction, kind, tile);
+            PlacementGhost { kind, tile, valid }
+        });
+        RenderOverlay {
+            viewer: self.local_faction,
+            select_rect: self.select_rect,
+            placement,
+        }
+    }
+
+    pub(crate) fn handle_hover(&mut self, x: f32, y: f32) {
+        let pos = self.camera.screen_to_world(x, y);
+        self.hover_tile = Some(pos.to_tile());
+    }
+
+    pub(crate) fn handle_box_select(&mut self, rect: SelectRect) {
+        self.select_rect = None;
+        self.build_mode = None;
+        let units: Vec<EntityId> = self
+            .world
+            .units
+            .values()
+            .filter(|u| {
+                if u.owner != self.local_faction {
+                    return false;
+                }
+                let (sx, sy) = self.camera.world_to_screen(u.pos);
+                rect.contains(sx, sy)
+            })
+            .map(|u| u.id)
+            .collect();
+        self.selected = units;
+    }
+
     pub(crate) fn handle_click(&mut self, x: f32, y: f32, button: u8) {
         let world_pos = self.camera.screen_to_world(x, y);
-        if button == 0 {
-            self.select_near(world_pos);
-        } else if button == 2 {
+        if button == 2 {
+            if self.build_mode.take().is_some() {
+                return;
+            }
             self.issue_context_order(world_pos);
+            return;
+        }
+        if button == 0 {
+            if let Some(kind) = self.build_mode {
+                let tile = world_pos.to_tile();
+                if self
+                    .world
+                    .can_place_building(self.local_faction, kind, tile)
+                {
+                    self.pending_commands.push(Command::Build { kind, tile });
+                    self.build_mode = None;
+                }
+                return;
+            }
+            self.select_near(world_pos);
         }
     }
 
@@ -228,39 +294,6 @@ impl MatchState {
         if let Some(building) = producer {
             self.pending_commands
                 .push(Command::Train { building, kind });
-        }
-    }
-
-    pub(crate) fn quick_build(&mut self, kind: BuildingKind) {
-        let Some(city) = self
-            .world
-            .buildings
-            .values()
-            .find(|b| b.owner == self.local_faction && b.kind == BuildingKind::City)
-        else {
-            return;
-        };
-        let offsets = [
-            (3, 0),
-            (-3, 0),
-            (0, 3),
-            (0, -3),
-            (3, 3),
-            (-3, 3),
-            (3, -3),
-            (-3, -3),
-            (5, 0),
-            (0, 5),
-        ];
-        for (dx, dy) in offsets {
-            let tile = (city.tile.0 + dx, city.tile.1 + dy);
-            if self
-                .world
-                .can_place_building(self.local_faction, kind, tile)
-            {
-                self.pending_commands.push(Command::Build { kind, tile });
-                return;
-            }
         }
     }
 

@@ -170,6 +170,7 @@ pub struct UnitSpec {
     pub cooldown_ticks: u16,
     pub train_ticks: u16,
     pub pop_cost: u16,
+    pub vision_radius: i32,
 }
 
 impl UnitKind {
@@ -185,6 +186,7 @@ impl UnitKind {
                 cooldown_ticks: 24,
                 train_ticks: 60,
                 pop_cost: 1,
+                vision_radius: 6,
             },
             Self::Hoplite => UnitSpec {
                 label: "Hoplite",
@@ -196,6 +198,7 @@ impl UnitKind {
                 cooldown_ticks: 20,
                 train_ticks: 70,
                 pop_cost: 1,
+                vision_radius: 7,
             },
             Self::Slinger => UnitSpec {
                 label: "Slinger",
@@ -207,6 +210,7 @@ impl UnitKind {
                 cooldown_ticks: 22,
                 train_ticks: 65,
                 pop_cost: 1,
+                vision_radius: 8,
             },
             Self::Cavalry => UnitSpec {
                 label: "Light Horse",
@@ -218,6 +222,7 @@ impl UnitKind {
                 cooldown_ticks: 18,
                 train_ticks: 90,
                 pop_cost: 2,
+                vision_radius: 10,
             },
         }
     }
@@ -241,67 +246,76 @@ pub struct BuildingSpec {
     pub footprint: i32,
     pub border_radius: i32,
     pub pop_cap: u16,
+    pub vision_radius: i32,
     pub passive_yield: Option<(ResourceKind, i32)>,
 }
 
+const BUILDING_SPECS: [BuildingSpec; 6] = [
+    BuildingSpec {
+        label: "City",
+        cost: Resources::new(0, 250, 0, 100, 0, 0),
+        max_hp: 1200,
+        footprint: 3,
+        border_radius: 10,
+        pop_cap: 25,
+        vision_radius: 12,
+        passive_yield: Some((ResourceKind::Wealth, 2)),
+    },
+    BuildingSpec {
+        label: "Farm",
+        cost: Resources::new(0, 60, 0, 0, 0, 0),
+        max_hp: 250,
+        footprint: 2,
+        border_radius: 0,
+        pop_cap: 0,
+        vision_radius: 5,
+        passive_yield: Some((ResourceKind::Food, 5)),
+    },
+    BuildingSpec {
+        label: "Woodcutter Camp",
+        cost: Resources::new(0, 50, 0, 0, 0, 0),
+        max_hp: 250,
+        footprint: 2,
+        border_radius: 0,
+        pop_cap: 0,
+        vision_radius: 5,
+        passive_yield: Some((ResourceKind::Timber, 5)),
+    },
+    BuildingSpec {
+        label: "Mine",
+        cost: Resources::new(0, 80, 0, 0, 0, 0),
+        max_hp: 300,
+        footprint: 2,
+        border_radius: 0,
+        pop_cap: 0,
+        vision_radius: 5,
+        passive_yield: Some((ResourceKind::Metal, 4)),
+    },
+    BuildingSpec {
+        label: "Barracks",
+        cost: Resources::new(0, 120, 30, 0, 0, 0),
+        max_hp: 550,
+        footprint: 2,
+        border_radius: 3,
+        pop_cap: 5,
+        vision_radius: 8,
+        passive_yield: None,
+    },
+    BuildingSpec {
+        label: "Library",
+        cost: Resources::new(0, 100, 0, 80, 0, 0),
+        max_hp: 400,
+        footprint: 2,
+        border_radius: 2,
+        pop_cap: 0,
+        vision_radius: 7,
+        passive_yield: Some((ResourceKind::Knowledge, 4)),
+    },
+];
+
 impl BuildingKind {
     pub const fn spec(self) -> BuildingSpec {
-        match self {
-            Self::City => BuildingSpec {
-                label: "City",
-                cost: Resources::new(0, 250, 0, 100, 0, 0),
-                max_hp: 1200,
-                footprint: 3,
-                border_radius: 10,
-                pop_cap: 25,
-                passive_yield: Some((ResourceKind::Wealth, 2)),
-            },
-            Self::Farm => BuildingSpec {
-                label: "Farm",
-                cost: Resources::new(0, 60, 0, 0, 0, 0),
-                max_hp: 250,
-                footprint: 2,
-                border_radius: 0,
-                pop_cap: 0,
-                passive_yield: Some((ResourceKind::Food, 5)),
-            },
-            Self::Woodcutter => BuildingSpec {
-                label: "Woodcutter Camp",
-                cost: Resources::new(0, 50, 0, 0, 0, 0),
-                max_hp: 250,
-                footprint: 2,
-                border_radius: 0,
-                pop_cap: 0,
-                passive_yield: Some((ResourceKind::Timber, 5)),
-            },
-            Self::Mine => BuildingSpec {
-                label: "Mine",
-                cost: Resources::new(0, 80, 0, 0, 0, 0),
-                max_hp: 300,
-                footprint: 2,
-                border_radius: 0,
-                pop_cap: 0,
-                passive_yield: Some((ResourceKind::Metal, 4)),
-            },
-            Self::Barracks => BuildingSpec {
-                label: "Barracks",
-                cost: Resources::new(0, 120, 30, 0, 0, 0),
-                max_hp: 550,
-                footprint: 2,
-                border_radius: 3,
-                pop_cap: 5,
-                passive_yield: None,
-            },
-            Self::Library => BuildingSpec {
-                label: "Library",
-                cost: Resources::new(0, 100, 0, 80, 0, 0),
-                max_hp: 400,
-                footprint: 2,
-                border_radius: 2,
-                pop_cap: 0,
-                passive_yield: Some((ResourceKind::Knowledge, 4)),
-            },
-        }
+        BUILDING_SPECS[self as usize]
     }
 
     pub const fn can_train(self, unit: UnitKind) -> bool {

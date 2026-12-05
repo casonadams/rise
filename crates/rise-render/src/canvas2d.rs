@@ -1,15 +1,20 @@
 use std::f64::consts::TAU;
 
-use rise_core::{BuildingKind, EntityId, World};
+use rise_core::{BuildingKind, EntityId, FactionId, Visibility, World};
 use wasm_bindgen::JsCast;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
 use crate::camera::IsoCamera;
 use crate::mesh::{Mesh, Rgb, Vec3};
 use crate::primitives::{MeshKey, MeshLibrary};
-use crate::scene::{FrameScene, faction_color, faction_rgb, terrain_color};
+use crate::scene::{
+    FrameScene, PlacementGhost, RenderOverlay, SelectRect, faction_color, faction_rgb,
+    terrain_color,
+};
 
 const SUN_DIR: Vec3 = Vec3::new(0.45, 0.85, 0.25);
+const MINIMAP_SIZE: f64 = 144.0;
+const MINIMAP_MARGIN: f64 = 12.0;
 
 pub struct Canvas2dRenderer {
     canvas: HtmlCanvasElement,
@@ -48,9 +53,15 @@ impl Canvas2dRenderer {
         cam.viewport_h = h as f32;
     }
 
-    pub fn render(&self, world: &World, cam: &IsoCamera, selected: &[EntityId]) {
+    pub fn render(
+        &self,
+        world: &World,
+        cam: &IsoCamera,
+        selected: &[EntityId],
+        overlay: RenderOverlay,
+    ) {
         let ctx = &self.ctx;
-        ctx.set_fill_style_str("#142433");
+        ctx.set_fill_style_str("#0b131d");
         ctx.fill_rect(
             0.0,
             0.0,
@@ -58,16 +69,22 @@ impl Canvas2dRenderer {
             f64::from(cam.viewport_h),
         );
 
-        self.draw_tiles(world, cam);
+        self.draw_tiles(world, overlay.viewer, cam);
 
-        let scene = FrameScene::build(world, cam, selected);
+        let scene = FrameScene::build(world, overlay.viewer, cam, selected);
         self.draw_nodes(&scene, cam);
         self.draw_buildings(&scene, cam);
         self.draw_units(&scene, cam);
+        if let Some(ghost) = overlay.placement {
+            self.draw_placement_ghost(ghost, cam);
+        }
+        if let Some(rect) = overlay.select_rect {
+            self.draw_select_rect(rect);
+        }
+        self.draw_minimap(world, overlay.viewer, cam);
     }
 
-    fn draw_tiles(&self, world: &World, cam: &IsoCamera) {
-        let ctx = &self.ctx;
+    fn draw_tiles(&self, world: &World, viewer: FactionId, cam: &IsoCamera) {
         let (hw, hh) = cam.tile_half_size();
         let margin = hw * 2.0;
 
@@ -81,24 +98,44 @@ impl Canvas2dRenderer {
                 {
                     continue;
                 }
-                let terrain = world.map.terrain_at(x, y);
-                ctx.begin_path();
-                ctx.move_to(f64::from(sx), f64::from(sy - hh));
-                ctx.line_to(f64::from(sx + hw), f64::from(sy));
-                ctx.line_to(f64::from(sx), f64::from(sy + hh));
-                ctx.line_to(f64::from(sx - hw), f64::from(sy));
-                ctx.close_path();
-                ctx.set_fill_style_str(terrain_color(terrain));
-                ctx.fill();
-
-                if let Some(owner) = world.map.owner_at(x, y)
-                    && is_border_edge(world, x, y, owner)
-                {
-                    ctx.set_stroke_style_str(&faction_color(owner));
-                    ctx.set_line_width(f64::from((2.0 * cam.zoom).max(1.0)));
-                    ctx.stroke();
-                }
+                self.draw_single_tile(
+                    world,
+                    viewer,
+                    TileStamp {
+                        x,
+                        y,
+                        sx,
+                        sy,
+                        hw,
+                        hh,
+                        zoom: cam.zoom,
+                    },
+                );
             }
+        }
+    }
+
+    fn draw_single_tile(&self, world: &World, viewer: FactionId, tile: TileStamp) {
+        let vis = world.visibility_at(viewer, tile.x, tile.y);
+        let ctx = &self.ctx;
+        trace_diamond(ctx, tile.sx, tile.sy, tile.hw, tile.hh);
+        if vis == Visibility::Unexplored {
+            ctx.set_fill_style_str("#0f1a28");
+            ctx.fill();
+            return;
+        }
+        ctx.set_fill_style_str(terrain_color(world.map.terrain_at(tile.x, tile.y)));
+        ctx.fill();
+        if vis == Visibility::Explored {
+            ctx.set_fill_style_str("rgba(11,19,29,0.45)");
+            ctx.fill();
+        }
+        if let Some(owner) = world.map.owner_at(tile.x, tile.y)
+            && is_border_edge(world, tile.x, tile.y, owner)
+        {
+            ctx.set_stroke_style_str(&faction_color(owner));
+            ctx.set_line_width(f64::from((2.0 * tile.zoom).max(1.0)));
+            ctx.stroke();
         }
     }
 
@@ -152,6 +189,93 @@ impl Canvas2dRenderer {
                 );
             }
         }
+    }
+
+    fn draw_placement_ghost(&self, ghost: PlacementGhost, cam: &IsoCamera) {
+        let (sx, sy) = cam.tile_to_screen(ghost.tile.0 as f32 + 0.5, ghost.tile.1 as f32 + 0.5);
+        let (hw, hh) = cam.tile_half_size();
+        let ctx = &self.ctx;
+        trace_diamond(ctx, sx, sy, hw * 1.4, hh * 1.4);
+        ctx.set_fill_style_str(if ghost.valid {
+            "rgba(34,197,94,0.35)"
+        } else {
+            "rgba(239,68,68,0.4)"
+        });
+        ctx.fill();
+        if let Some(mesh) = self.meshes.get(MeshKey::Building(ghost.kind)) {
+            let tint = if ghost.valid {
+                Rgb::new(74, 222, 128)
+            } else {
+                Rgb::new(248, 113, 113)
+            };
+            self.draw_mesh(
+                mesh,
+                ghost.tile.0 as f32 + 0.5,
+                ghost.tile.1 as f32 + 0.5,
+                Some(tint),
+                cam,
+            );
+        }
+    }
+
+    fn draw_select_rect(&self, rect: SelectRect) {
+        let (x0, y0, x1, y1) = rect.normalized();
+        let ctx = &self.ctx;
+        ctx.set_fill_style_str("rgba(59,130,246,0.18)");
+        ctx.fill_rect(
+            f64::from(x0),
+            f64::from(y0),
+            f64::from(x1 - x0),
+            f64::from(y1 - y0),
+        );
+        ctx.set_stroke_style_str("#60a5fa");
+        ctx.set_line_width(1.5);
+        ctx.stroke_rect(
+            f64::from(x0),
+            f64::from(y0),
+            f64::from(x1 - x0),
+            f64::from(y1 - y0),
+        );
+    }
+
+    fn draw_minimap(&self, world: &World, viewer: FactionId, cam: &IsoCamera) {
+        let ctx = &self.ctx;
+        let ox = MINIMAP_MARGIN;
+        let oy = f64::from(cam.viewport_h) - MINIMAP_SIZE - MINIMAP_MARGIN;
+        let cell_w = MINIMAP_SIZE / f64::from(world.map.width);
+        let cell_h = MINIMAP_SIZE / f64::from(world.map.height);
+
+        ctx.set_fill_style_str("#09111a");
+        ctx.fill_rect(ox - 2.0, oy - 2.0, MINIMAP_SIZE + 4.0, MINIMAP_SIZE + 4.0);
+
+        for y in 0..world.map.height {
+            for x in 0..world.map.width {
+                let vis = world.visibility_at(viewer, x, y);
+                if vis == Visibility::Unexplored {
+                    continue;
+                }
+                let color = world
+                    .map
+                    .owner_at(x, y)
+                    .map(faction_color)
+                    .unwrap_or_else(|| terrain_color(world.map.terrain_at(x, y)).to_owned());
+                ctx.set_fill_style_str(&color);
+                ctx.fill_rect(
+                    ox + f64::from(x) * cell_w,
+                    oy + f64::from(y) * cell_h,
+                    cell_w.ceil(),
+                    cell_h.ceil(),
+                );
+            }
+        }
+
+        let cx = ox + f64::from(cam.center_x) * cell_w;
+        let cy = oy + f64::from(cam.center_y) * cell_h;
+        ctx.set_stroke_style_str("#ffffff");
+        ctx.set_line_width(1.2);
+        ctx.stroke_rect(cx - 10.0, cy - 8.0, 20.0, 16.0);
+        ctx.set_stroke_style_str("#475569");
+        ctx.stroke_rect(ox - 2.0, oy - 2.0, MINIMAP_SIZE + 4.0, MINIMAP_SIZE + 4.0);
     }
 
     fn draw_selection_ring(&self, sx: f32, sy: f32, radius: f32) {
@@ -226,7 +350,26 @@ impl Canvas2dRenderer {
     }
 }
 
-fn is_border_edge(world: &World, x: i32, y: i32, owner: rise_core::FactionId) -> bool {
+struct TileStamp {
+    x: i32,
+    y: i32,
+    sx: f32,
+    sy: f32,
+    hw: f32,
+    hh: f32,
+    zoom: f32,
+}
+
+fn trace_diamond(ctx: &CanvasRenderingContext2d, sx: f32, sy: f32, hw: f32, hh: f32) {
+    ctx.begin_path();
+    ctx.move_to(f64::from(sx), f64::from(sy - hh));
+    ctx.line_to(f64::from(sx + hw), f64::from(sy));
+    ctx.line_to(f64::from(sx), f64::from(sy + hh));
+    ctx.line_to(f64::from(sx - hw), f64::from(sy));
+    ctx.close_path();
+}
+
+fn is_border_edge(world: &World, x: i32, y: i32, owner: FactionId) -> bool {
     [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)]
         .into_iter()
         .any(|(nx, ny)| world.map.owner_at(nx, ny) != Some(owner))

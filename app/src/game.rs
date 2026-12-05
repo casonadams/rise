@@ -6,6 +6,7 @@ use async_channel::{Receiver, Sender};
 use nsh_core::prelude::*;
 use rise_core::{BuildingKind, Command, TICKS_PER_SECOND, UnitKind};
 use rise_net::{RoomCode, SeatInfo};
+use rise_render::SelectRect;
 
 use crate::match_state::{HudState, MatchState};
 use crate::net_session::{NetUpdate, SessionMode, bind_guest, bind_host};
@@ -26,10 +27,14 @@ pub(crate) enum Action {
     StartLobbyMatch,
     Leave,
     Click { x: f32, y: f32, button: u8 },
+    Hover { x: f32, y: f32 },
+    BoxPreview(SelectRect),
+    BoxSelect(SelectRect),
+    CancelMode,
     Pan { dx: f32, dy: f32 },
     Zoom { delta: f32 },
     QueueTrain(UnitKind),
-    QuickBuild(BuildingKind),
+    StartBuild(BuildingKind),
     AdvanceAge,
 }
 
@@ -187,10 +192,14 @@ async fn handle_action(ctrl: Controller, rt: &Rc<RefCell<Runtime>>, action: Acti
         }
         Action::Leave => reset_to_home(ctrl, rt, None),
         other @ (Action::Click { .. }
+        | Action::Hover { .. }
+        | Action::BoxPreview(_)
+        | Action::BoxSelect(_)
+        | Action::CancelMode
         | Action::Pan { .. }
         | Action::Zoom { .. }
         | Action::QueueTrain(_)
-        | Action::QuickBuild(_)
+        | Action::StartBuild(_)
         | Action::AdvanceAge) => {
             if let Some(m) = rt.borrow_mut().match_state.as_mut() {
                 apply_match_action(ctrl, m, &other);
@@ -268,13 +277,27 @@ fn apply_match_action(ctrl: Controller, m: &mut MatchState, action: &Action) {
             m.handle_click(x, y, button);
             ctrl.hud.set(m.hud());
         }
+        Action::Hover { x, y } => m.handle_hover(x, y),
+        Action::BoxPreview(rect) => m.select_rect = Some(rect),
+        Action::BoxSelect(rect) => {
+            m.handle_box_select(rect);
+            ctrl.hud.set(m.hud());
+        }
+        Action::CancelMode => {
+            m.build_mode = None;
+            m.select_rect = None;
+            ctrl.hud.set(m.hud());
+        }
         Action::Pan { dx, dy } => m.camera.pan_screen(dx, dy),
         Action::Zoom { delta } => {
             let factor = if delta < 0.0 { 1.1 } else { 0.9 };
             m.camera.zoom_by(factor);
         }
         Action::QueueTrain(kind) => m.queue_train(kind),
-        Action::QuickBuild(kind) => m.quick_build(kind),
+        Action::StartBuild(kind) => {
+            m.build_mode = Some(kind);
+            ctrl.hud.set(m.hud());
+        }
         Action::AdvanceAge => m.pending_commands.push(Command::AdvanceAge),
         Action::StartSolo { .. }
         | Action::HostOnline { .. }
@@ -290,7 +313,8 @@ fn render_web(state: &mut MatchState) {
     use rise_render::canvas2d::Canvas2dRenderer;
     if let Some(renderer) = Canvas2dRenderer::attach("rise-viewport") {
         renderer.sync_size(&mut state.camera);
-        renderer.render(&state.world, &state.camera, &state.selected);
+        let overlay = state.overlay();
+        renderer.render(&state.world, &state.camera, &state.selected, overlay);
     }
 }
 

@@ -9,6 +9,7 @@ use crate::types::{
     Age, BuildingKind, Command, EntityId, FactionId, Order, ResourceKind, Resources,
     TICKS_PER_SECOND, Tick, UnitKind,
 };
+use crate::vision::{Visibility, VisionGrid};
 
 const DEFAULT_MAP_SIZE: i32 = 48;
 const GATHER_RANGE: i32 = FIXED_SCALE * 2;
@@ -68,6 +69,7 @@ pub struct World {
     pub units: BTreeMap<EntityId, Unit>,
     pub buildings: BTreeMap<EntityId, Building>,
     pub nodes: BTreeMap<EntityId, ResourceNode>,
+    pub vision: BTreeMap<FactionId, VisionGrid>,
     pub winner: Option<FactionId>,
     next_id: u32,
 }
@@ -87,6 +89,7 @@ impl World {
             units: BTreeMap::new(),
             buildings: BTreeMap::new(),
             nodes: generated_nodes.into_iter().map(|n| (n.id, n)).collect(),
+            vision: BTreeMap::new(),
             winner: None,
             next_id,
         };
@@ -104,9 +107,14 @@ impl World {
                     defeated: false,
                 },
             );
+            world.vision.insert(
+                faction_id,
+                VisionGrid::new(world.map.width, world.map.height),
+            );
             world.spawn_starting_base(faction_id, start);
         }
         world.recompute_borders();
+        world.recompute_vision();
         world
     }
 
@@ -238,7 +246,38 @@ impl World {
         self.step_units();
         self.step_attrition();
         self.cleanup_destroyed();
+        if self.tick.0.is_multiple_of(4) {
+            self.recompute_vision();
+        }
         self.update_victory();
+    }
+
+    pub fn visibility_at(&self, viewer: FactionId, tx: i32, ty: i32) -> Visibility {
+        self.vision
+            .get(&viewer)
+            .map_or(Visibility::Unexplored, |g| g.at(tx, ty))
+    }
+
+    pub fn recompute_vision(&mut self) {
+        for grid in self.vision.values_mut() {
+            grid.decay_to_explored();
+        }
+        for building in self.buildings.values() {
+            if let Some(grid) = self.vision.get_mut(&building.owner) {
+                grid.reveal_circle(
+                    &self.map,
+                    building.tile.0,
+                    building.tile.1,
+                    building.kind.spec().vision_radius,
+                );
+            }
+        }
+        for unit in self.units.values() {
+            let (tx, ty) = unit.pos.to_tile();
+            if let Some(grid) = self.vision.get_mut(&unit.owner) {
+                grid.reveal_circle(&self.map, tx, ty, unit.kind.spec().vision_radius);
+            }
+        }
     }
 
     fn apply_command(&mut self, actor: FactionId, cmd: &Command) {

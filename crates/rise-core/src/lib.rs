@@ -4,6 +4,7 @@ pub mod map;
 pub mod rng;
 pub mod sim;
 pub mod types;
+pub mod vision;
 
 pub use fixed::{FIXED_SCALE, Vec2};
 pub use map::{Map, ResourceNode, Terrain};
@@ -13,3 +14,4 @@ pub use types::{
     Age, BuildingKind, BuildingSpec, Command, EntityId, FactionId, Order, ResourceKind, Resources,
     TICKS_PER_SECOND, Tick, UnitKind, UnitSpec,
 };
+pub use vision::{Visibility, VisionGrid};
