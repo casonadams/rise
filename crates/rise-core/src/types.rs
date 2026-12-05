@@ -74,6 +74,10 @@ impl Age {
             Self::Information => None,
         }
     }
+
+    pub const fn combat_percent(self) -> i32 {
+        100 + (self as i32) * 15
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -227,6 +231,58 @@ impl UnitKind {
                 vision_radius: 10,
             },
         }
+    }
+
+    pub const fn counter_percent(self, target: Self) -> i32 {
+        match (self, target) {
+            (Self::Hoplite, Self::Cavalry)
+            | (Self::Cavalry, Self::Slinger)
+            | (Self::Slinger, Self::Hoplite) => 150,
+            (
+                Self::Citizen | Self::Hoplite | Self::Slinger | Self::Cavalry,
+                Self::Citizen | Self::Hoplite | Self::Slinger | Self::Cavalry,
+            ) => 100,
+        }
+    }
+
+    pub const fn era_label(self, age: Age) -> &'static str {
+        const ERA_LABELS: [[&str; 8]; 4] = [
+            [
+                "Citizen", "Citizen", "Citizen", "Citizen", "Citizen", "Citizen", "Citizen",
+                "Citizen",
+            ],
+            [
+                "Hoplite",
+                "Hoplite",
+                "Pikeman",
+                "Musketeer",
+                "Musketeer",
+                "Rifleman",
+                "Infantry",
+                "Infantry",
+            ],
+            [
+                "Slinger",
+                "Archer",
+                "Crossbowman",
+                "Skirmisher",
+                "Skirmisher",
+                "Machine Gun",
+                "Machine Gun",
+                "Machine Gun",
+            ],
+            [
+                "Light Horse",
+                "Light Horse",
+                "Knight",
+                "Cuirassier",
+                "Cuirassier",
+                "Armored Car",
+                "Main Tank",
+                "Main Tank",
+            ],
+        ];
+        ERA_LABELS[self as usize][age as usize]
     }
 }
 
@@ -383,4 +439,31 @@ pub enum Command {
     },
     Research(TechTrack),
     AdvanceAge,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unit_counters_follow_rock_paper_scissors_triangle() {
+        let cases = [
+            (UnitKind::Hoplite, UnitKind::Cavalry, 150),
+            (UnitKind::Cavalry, UnitKind::Slinger, 150),
+            (UnitKind::Slinger, UnitKind::Hoplite, 150),
+            (UnitKind::Hoplite, UnitKind::Hoplite, 100),
+            (UnitKind::Citizen, UnitKind::Cavalry, 100),
+        ];
+        for (attacker, defender, expected) in cases {
+            assert_eq!(attacker.counter_percent(defender), expected);
+        }
+    }
+
+    #[test]
+    fn era_labels_and_combat_scaling_progress_across_ages() {
+        assert_eq!(UnitKind::Cavalry.era_label(Age::Ancient), "Light Horse");
+        assert_eq!(UnitKind::Cavalry.era_label(Age::Medieval), "Knight");
+        assert_eq!(UnitKind::Cavalry.era_label(Age::Modern), "Main Tank");
+        assert!(Age::Modern.combat_percent() > Age::Ancient.combat_percent());
+    }
 }

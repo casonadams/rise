@@ -16,6 +16,7 @@ use crate::wonder::{WONDER_VICTORY_POINTS, WonderKind};
 
 const DEFAULT_MAP_SIZE: i32 = 48;
 const GATHER_RANGE: i32 = FIXED_SCALE * 2;
+const AGGRO_RANGE: i32 = FIXED_SCALE * 5;
 const GATHER_AMOUNT: i32 = 8;
 const ATTRITION_INTERVAL: u64 = 40;
 const ATTRITION_DAMAGE: i32 = 3;
@@ -584,11 +585,11 @@ impl World {
         if let Some(u) = self.units.get_mut(&id) {
             u.cooldown = next_cooldown;
         }
-        let spec = unit.kind.spec();
         match unit.order {
-            Order::Idle => {}
+            Order::Idle => self.step_idle_aggro(id, &unit),
             Order::MoveTo(target) => {
-                let next_pos = unit.pos.step_toward(target, spec.speed_per_tick);
+                let speed = self.effective_speed(&unit);
+                let next_pos = unit.pos.step_toward(target, speed);
                 if let Some(u) = self.units.get_mut(&id) {
                     u.pos = next_pos;
                     if next_pos == target {
@@ -598,6 +599,32 @@ impl World {
             }
             Order::Gather(node_id) => self.step_gather(id, &unit, node_id, next_cooldown),
             Order::Attack(target_id) => self.step_attack(id, &unit, target_id, next_cooldown),
+        }
+    }
+
+    fn effective_speed(&self, unit: &Unit) -> i32 {
+        let base = unit.kind.spec().speed_per_tick;
+        let pct = self
+            .factions
+            .get(&unit.owner)
+            .map_or(100, |f| f.nation.spec().speed_pct);
+        ((base * pct) / 100).max(1)
+    }
+
+    fn step_idle_aggro(&mut self, id: EntityId, unit: &Unit) {
+        if unit.kind == UnitKind::Citizen || !self.tick.0.is_multiple_of(4) {
+            return;
+        }
+        let target = self
+            .units
+            .values()
+            .filter(|other| {
+                other.owner != unit.owner && unit.pos.distance(other.pos) <= AGGRO_RANGE
+            })
+            .min_by_key(|other| unit.pos.distance_sq(other.pos))
+            .map(|other| other.id);
+        if let (Some(enemy_id), Some(u)) = (target, self.units.get_mut(&id)) {
+            u.order = Order::Attack(enemy_id);
         }
     }
 
@@ -641,22 +668,45 @@ impl World {
         };
         let spec = unit.kind.spec();
         if unit.pos.distance(target_pos) > spec.range {
-            let next_pos = unit.pos.step_toward(target_pos, spec.speed_per_tick);
+            let speed = self.effective_speed(unit);
+            let next_pos = unit.pos.step_toward(target_pos, speed);
             if let Some(u) = self.units.get_mut(&id) {
                 u.pos = next_pos;
             }
             return;
         }
         if cooldown == 0 {
-            let (tech_pct, nation_pct) = self.factions.get(&unit.owner).map_or((100, 100), |f| {
-                (f.tech.attack_percent(), f.nation.spec().attack_pct)
-            });
-            let damage = (spec.attack * tech_pct * nation_pct) / 10_000;
-            self.apply_attack_damage(unit.owner, target_id, damage.max(1));
+            let damage = self.compute_attack_damage(unit, target_id);
+            self.apply_attack_damage(unit.owner, target_id, damage);
             if let Some(u) = self.units.get_mut(&id) {
                 u.cooldown = spec.cooldown_ticks;
             }
         }
+    }
+
+    fn compute_attack_damage(&self, attacker: &Unit, target_id: EntityId) -> i32 {
+        let base = attacker.kind.spec().attack;
+        let (tech_pct, nation_pct, age_pct) =
+            self.factions
+                .get(&attacker.owner)
+                .map_or((100, 100, 100), |f| {
+                    (
+                        f.tech.attack_percent(),
+                        f.nation.spec().attack_pct,
+                        f.age.combat_percent(),
+                    )
+                });
+        let counter_pct = self
+            .units
+            .get(&target_id)
+            .map_or(100, |t| attacker.kind.counter_percent(t.kind));
+        let scaled = (i64::from(base)
+            * i64::from(tech_pct)
+            * i64::from(nation_pct)
+            * i64::from(age_pct)
+            * i64::from(counter_pct))
+            / 100_000_000;
+        (scaled as i32).max(1)
     }
 
     fn apply_attack_damage(&mut self, attacker: FactionId, target_id: EntityId, damage: i32) {
@@ -1135,5 +1185,21 @@ mod tests {
                 .values()
                 .any(|u| u.order == Order::MoveTo(rally))
         );
+    }
+
+    #[test]
+    fn idle_hoplite_auto_acquires_nearby_cavalry_with_counter_bonus() {
+        let mut world = World::new_skirmish(61, &["Rome", "Egypt"]);
+        let pos = Vec2::from_tile(24, 24);
+        let hoplite = world.spawn_unit(FactionId(0), UnitKind::Hoplite, pos);
+        let cavalry = world.spawn_unit(FactionId(1), UnitKind::Cavalry, Vec2::from_tile(25, 24));
+        let cav_hp_before = world.units[&cavalry].hp;
+
+        for _ in 0..8 {
+            world.step(&[]);
+        }
+        assert_eq!(world.units[&hoplite].order, Order::Attack(cavalry));
+        let damage_dealt = cav_hp_before - world.units[&cavalry].hp;
+        assert!(damage_dealt > UnitKind::Hoplite.spec().attack);
     }
 }

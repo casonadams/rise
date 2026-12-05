@@ -135,12 +135,13 @@ impl MatchState {
                 self.world
                     .units
                     .get(id)
-                    .map(|u| u.kind.spec().label.to_owned())
+                    .map(|u| u.kind.era_label(f.age).to_owned())
                     .or_else(|| {
-                        self.world
-                            .buildings
-                            .get(id)
-                            .map(|b| b.kind.spec().label.to_owned())
+                        self.world.buildings.get(id).map(|b| {
+                            b.wonder
+                                .map_or(b.kind.spec().label, |w| w.spec().label)
+                                .to_owned()
+                        })
                     })
             })
             .unwrap_or_else(|| "None".into());

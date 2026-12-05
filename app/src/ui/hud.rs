@@ -188,19 +188,30 @@ fn bottom_bar(ctrl: Controller) -> impl IntoElement {
         .child(command_buttons(ctrl))
 }
 
+fn train_button(ctrl: Controller, kind: UnitKind) -> impl IntoElement {
+    view()
+        .px_3()
+        .py_2()
+        .rounded_md()
+        .bg(rgb(BG_SECONDARY))
+        .active(|s| s.opacity(0.75))
+        .on_press(move || ctrl.dispatch(Action::QueueTrain(kind)))
+        .child(
+            text(move || format!("+ {}", kind.era_label(ctrl.hud.get().age)))
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(TEXT_MAIN)),
+        )
+}
+
 fn command_buttons(ctrl: Controller) -> impl IntoElement {
     view()
         .flex_row()
         .gap_2()
-        .child(button("+ Citizen", false, move || {
-            ctrl.dispatch(Action::QueueTrain(UnitKind::Citizen));
-        }))
-        .child(button("+ Hoplite", false, move || {
-            ctrl.dispatch(Action::QueueTrain(UnitKind::Hoplite));
-        }))
-        .child(button("+ Slinger", false, move || {
-            ctrl.dispatch(Action::QueueTrain(UnitKind::Slinger));
-        }))
+        .child(train_button(ctrl, UnitKind::Citizen))
+        .child(train_button(ctrl, UnitKind::Hoplite))
+        .child(train_button(ctrl, UnitKind::Slinger))
+        .child(train_button(ctrl, UnitKind::Cavalry))
         .child(button("Build Farm", false, move || {
             ctrl.dispatch(Action::StartBuild(BuildChoice::Building(
                 BuildingKind::Farm,
