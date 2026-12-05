@@ -68,6 +68,13 @@ impl Canvas2dRenderer {
         );
 
         self.draw_tiles(world, overlay.viewer, cam);
+        ctx.set_fill_style_str("rgba(246,195,91,0.55)");
+        let (hw, hh) = cam.tile_half_size();
+        for (_, (x, y), _) in world.construction_sites(overlay.viewer) {
+            let (sx, sy) = cam.tile_to_screen(x as f32 + 0.5, y as f32 + 0.5);
+            trace_diamond(ctx, sx, sy, hw, hh);
+            ctx.fill();
+        }
 
         let scene = FrameScene::build(world, overlay.viewer, cam, selected);
         self.draw_nodes(&scene, cam);

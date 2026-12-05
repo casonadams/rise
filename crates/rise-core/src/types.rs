@@ -166,6 +166,7 @@ pub enum UnitKind {
     Siege,
     SupplyWagon,
     Scout,
+    Caravan,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,7 +184,7 @@ pub struct UnitSpec {
     pub vision_radius: i32,
 }
 
-const UNIT_SPECS: [UnitSpec; 7] = [
+const UNIT_SPECS: [UnitSpec; 8] = [
     UnitSpec {
         label: "Citizen",
         cost: Resources::new(50, 0, 0, 0, 0, 0),
@@ -275,6 +276,19 @@ const UNIT_SPECS: [UnitSpec; 7] = [
         pop_cost: 1,
         vision_radius: 4,
     },
+    UnitSpec {
+        label: "Caravan",
+        cost: Resources::new(10, 30, 0, 0, 0, 0),
+        max_hp: 90,
+        attack: 0,
+        building_damage_pct: 0,
+        range: 0,
+        speed_per_tick: 105,
+        cooldown_ticks: 0,
+        train_ticks: 208,
+        pop_cost: 1,
+        vision_radius: 3,
+    },
 ];
 
 impl UnitKind {
@@ -283,7 +297,10 @@ impl UnitKind {
     }
 
     pub const fn is_combatant(self) -> bool {
-        !matches!(self, Self::Citizen | Self::SupplyWagon | Self::Scout)
+        !matches!(
+            self,
+            Self::Citizen | Self::SupplyWagon | Self::Scout | Self::Caravan
+        )
     }
 
     pub const fn counter_percent(self, target: Self) -> i32 {
@@ -298,20 +315,22 @@ impl UnitKind {
                 | Self::Cavalry
                 | Self::Siege
                 | Self::SupplyWagon
-                | Self::Scout,
+                | Self::Scout
+                | Self::Caravan,
                 Self::Citizen
                 | Self::Hoplite
                 | Self::Slinger
                 | Self::Cavalry
                 | Self::Siege
                 | Self::SupplyWagon
-                | Self::Scout,
+                | Self::Scout
+                | Self::Caravan,
             ) => 100,
         }
     }
 
     pub const fn era_label(self, age: Age) -> &'static str {
-        const ERA_LABELS: [[&str; 8]; 7] = [
+        const ERA_LABELS: [[&str; 8]; 8] = [
             [
                 "Citizen", "Citizen", "Citizen", "Citizen", "Citizen", "Citizen", "Citizen",
                 "Citizen",
@@ -367,6 +386,7 @@ impl UnitKind {
                 "Supply Truck",
             ],
             ["Scout"; 8],
+            ["Caravan"; 8],
         ];
         ERA_LABELS[self as usize][age as usize]
     }
@@ -381,6 +401,7 @@ pub enum BuildingKind {
     Barracks,
     Library,
     Wonder,
+    Market,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -395,10 +416,10 @@ pub struct BuildingSpec {
     pub passive_yield: Option<(ResourceKind, i32)>,
 }
 
-const BUILDING_SPECS: [BuildingSpec; 7] = [
+const BUILDING_SPECS: [BuildingSpec; 8] = [
     BuildingSpec {
         label: "City",
-        cost: Resources::new(0, 250, 0, 100, 0, 0),
+        cost: Resources::new(10, 10, 0, 0, 0, 0),
         max_hp: 1200,
         footprint: 3,
         border_radius: 10,
@@ -466,6 +487,16 @@ const BUILDING_SPECS: [BuildingSpec; 7] = [
         vision_radius: 10,
         passive_yield: None,
     },
+    BuildingSpec {
+        label: "Market",
+        cost: Resources::new(0, 80, 0, 0, 0, 0),
+        max_hp: 1200,
+        footprint: 2,
+        border_radius: 0,
+        pop_cap: 0,
+        vision_radius: 6,
+        passive_yield: None,
+    },
 ];
 
 impl BuildingKind {
@@ -477,14 +508,24 @@ impl BuildingKind {
         match self {
             Self::Farm => Some(ResourceKind::Food),
             Self::Woodcutter => Some(ResourceKind::Timber),
-            Self::City | Self::Mine | Self::Barracks | Self::Library | Self::Wonder => None,
+            Self::City
+            | Self::Mine
+            | Self::Barracks
+            | Self::Library
+            | Self::Wonder
+            | Self::Market => None,
         }
+    }
+
+    pub const fn requires_builder(self) -> bool {
+        matches!(self, Self::City | Self::Market)
     }
 
     pub const fn can_train(self, unit: UnitKind) -> bool {
         matches!(
             (self, unit),
             (Self::City, UnitKind::Citizen)
+                | (Self::Market, UnitKind::Caravan)
                 | (
                     Self::Barracks,
                     UnitKind::Hoplite
@@ -499,12 +540,30 @@ impl BuildingKind {
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TradeRoute {
+    pub origin: EntityId,
+    pub destination: EntityId,
+    pub leg: TradeLeg,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TradeLeg {
+    Approach,
+    FirstOutbound,
+    FirstReturn,
+    Outbound,
+    Inbound,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Order {
     Idle,
     MoveTo(Vec2),
     Attack(EntityId),
     Gather(EntityId),
     Work(EntityId),
+    Construct,
+    Trade(TradeRoute),
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -542,6 +601,11 @@ pub enum Command {
     Work {
         units: Vec<EntityId>,
         building: EntityId,
+    },
+    Construct {
+        builder: EntityId,
+        kind: BuildingKind,
+        tile: (i32, i32),
     },
 }
 

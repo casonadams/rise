@@ -37,6 +37,8 @@ pub(crate) struct HudState {
     pub(crate) age: Age,
     pub(crate) tech: TechLevels,
     pub(crate) research: Vec<(ResearchProject, Option<u32>)>,
+    pub(crate) cities: (usize, usize),
+    pub(crate) construction: Option<(BuildingKind, u32)>,
     pub(crate) wonder_points: u16,
     pub(crate) pop_used: u16,
     pub(crate) pop_cap: u16,
@@ -54,6 +56,8 @@ impl Default for HudState {
             age: Age::Ancient,
             tech: TechLevels::default(),
             research: Vec::new(),
+            cities: (0, 0),
+            construction: None,
             wonder_points: 0,
             pop_used: 0,
             pop_cap: 0,
@@ -157,6 +161,15 @@ impl MatchState {
             age: f.age,
             tech: f.tech,
             research: self.world.research_jobs(self.local_faction).collect(),
+            cities: (
+                self.world.city_count(self.local_faction),
+                self.world.city_limit(self.local_faction),
+            ),
+            construction: self
+                .world
+                .construction_sites(self.local_faction)
+                .next()
+                .map(|(kind, _, ticks)| (kind, ticks)),
             wonder_points: self.world.wonder_points(self.local_faction),
             pop_used: self.world.population_used(self.local_faction),
             pop_cap: self.world.population_cap(self.local_faction),
@@ -172,9 +185,7 @@ impl MatchState {
     pub(crate) fn overlay(&self) -> RenderOverlay {
         let placement = self.build_mode.zip(self.hover_tile).map(|(choice, tile)| {
             let kind = choice.building_kind();
-            let valid = self
-                .world
-                .can_place_building(self.local_faction, kind, tile);
+            let valid = self.placement_command(choice, tile).is_some();
             PlacementGhost { kind, tile, valid }
         });
         RenderOverlay {
@@ -228,14 +239,7 @@ impl MatchState {
         if button == 0 {
             if let Some(choice) = self.build_mode {
                 let tile = world_pos.to_tile();
-                if self
-                    .world
-                    .can_place_building(self.local_faction, choice.building_kind(), tile)
-                {
-                    let cmd = match choice {
-                        BuildChoice::Building(kind) => Command::Build { kind, tile },
-                        BuildChoice::Wonder(kind) => Command::BuildWonder { kind, tile },
-                    };
+                if let Some(cmd) = self.placement_command(choice, tile) {
                     self.pending_commands.push(cmd);
                     self.build_mode = None;
                 }
@@ -243,6 +247,29 @@ impl MatchState {
             }
             self.select_near(world_pos);
         }
+    }
+
+    fn placement_command(&self, choice: BuildChoice, tile: (i32, i32)) -> Option<Command> {
+        let owner = self.local_faction;
+        let kind = choice.building_kind();
+        if kind.requires_builder() {
+            let builder = self
+                .selected
+                .iter()
+                .copied()
+                .find(|&id| self.world.can_start_construction(owner, id, kind, tile))?;
+            return Some(Command::Construct {
+                builder,
+                kind,
+                tile,
+            });
+        }
+        self.world
+            .can_place_building(owner, kind, tile)
+            .then_some(match choice {
+                BuildChoice::Building(kind) => Command::Build { kind, tile },
+                BuildChoice::Wonder(kind) => Command::BuildWonder { kind, tile },
+            })
     }
 
     fn select_near(&mut self, pos: rise_core::Vec2) {
@@ -352,11 +379,14 @@ impl MatchState {
     }
 
     pub(crate) fn queue_train(&mut self, kind: UnitKind) {
+        let can_train =
+            |b: &&rise_core::Building| b.owner == self.local_faction && b.kind.can_train(kind);
         let producer = self
-            .world
-            .buildings
-            .values()
-            .find(|b| b.owner == self.local_faction && b.kind.can_train(kind))
+            .selected
+            .iter()
+            .filter_map(|id| self.world.buildings.get(id))
+            .find(can_train)
+            .or_else(|| self.world.buildings.values().find(can_train))
             .map(|b| b.id);
         if let Some(building) = producer {
             self.pending_commands

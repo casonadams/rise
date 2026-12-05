@@ -1,4 +1,6 @@
+mod expansion;
 mod research;
+mod trade;
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -16,6 +18,7 @@ use crate::types::{
 use crate::vision::{Visibility, VisionGrid};
 use crate::wonder::{WONDER_VICTORY_POINTS, WonderKind};
 
+use self::expansion::ConstructionSite;
 use self::research::ResearchJob;
 pub use self::research::ResearchProject;
 
@@ -89,6 +92,7 @@ pub struct World {
     pub winner: Option<FactionId>,
     next_id: u32,
     research: BTreeMap<EntityId, VecDeque<ResearchJob>>,
+    construction: BTreeMap<EntityId, ConstructionSite>,
 }
 
 impl World {
@@ -119,6 +123,7 @@ impl World {
             winner: None,
             next_id,
             research: BTreeMap::new(),
+            construction: BTreeMap::new(),
         };
 
         let starts = starting_positions(DEFAULT_MAP_SIZE, entrants.len());
@@ -313,6 +318,7 @@ impl World {
         self.step_units();
         self.step_attrition();
         self.cleanup_destroyed();
+        self.step_construction();
         self.step_research();
         if self.tick.0.is_multiple_of(4) {
             self.recompute_vision();
@@ -369,6 +375,11 @@ impl World {
             }
             Command::AdvanceAge => self.try_advance_age(actor),
             Command::Work { units, building } => self.order_work(actor, units, *building),
+            Command::Construct {
+                builder,
+                kind,
+                tile,
+            } => self.start_construction(actor, *builder, *kind, *tile),
         }
     }
 
@@ -496,6 +507,9 @@ impl World {
         if !can_train {
             return;
         }
+        if kind == UnitKind::Caravan && !self.can_train_caravan(actor) {
+            return;
+        }
         let spec = kind.spec();
         if self.population_used(actor) + spec.pop_cost > self.population_cap(actor) {
             return;
@@ -515,7 +529,7 @@ impl World {
     }
 
     fn try_build(&mut self, actor: FactionId, kind: BuildingKind, tile: (i32, i32)) {
-        if !self.can_place_building(actor, kind, tile) {
+        if kind.requires_builder() || !self.can_place_building(actor, kind, tile) {
             return;
         }
         let cost = kind.spec().cost;
@@ -535,18 +549,33 @@ impl World {
         kind: BuildingKind,
         tile: (i32, i32),
     ) -> bool {
-        if !self.map.is_passable(tile.0, tile.1) {
+        if !self.map.is_passable(tile.0, tile.1) || self.map.owner_at(tile.0, tile.1) != Some(actor)
+        {
             return false;
         }
-        if kind != BuildingKind::City && self.map.owner_at(tile.0, tile.1) != Some(actor) {
+        if self
+            .buildings
+            .values()
+            .map(|b| b.tile)
+            .chain(self.construction_tiles())
+            .any(|(x, y)| {
+                let dx = (x - tile.0).abs();
+                let dy = (y - tile.1).abs();
+                dx < 2 && dy < 2
+            })
+        {
             return false;
         }
-        let occupied = self.buildings.values().any(|b| {
-            let dx = (b.tile.0 - tile.0).abs();
-            let dy = (b.tile.1 - tile.1).abs();
-            dx < 2 && dy < 2
-        });
-        !occupied
+        match kind {
+            BuildingKind::City => self.can_found_city(actor, tile),
+            BuildingKind::Market => self.can_build_market(actor, tile),
+            BuildingKind::Farm
+            | BuildingKind::Woodcutter
+            | BuildingKind::Mine
+            | BuildingKind::Barracks
+            | BuildingKind::Library
+            | BuildingKind::Wonder => true,
+        }
     }
 
     fn step_economy(&mut self) {
@@ -560,6 +589,14 @@ impl World {
             if building.kind == BuildingKind::City {
                 credit_opening_income(faction, ResourceKind::Food, self.tick);
                 credit_opening_income(faction, ResourceKind::Timber, self.tick);
+            }
+            if building.kind == BuildingKind::Market {
+                credit_rate(
+                    &mut faction.resources,
+                    ResourceKind::Wealth,
+                    trade::MARKET_WEALTH_RATE,
+                    self.tick,
+                );
             }
             if let Some((kind, amount)) = building.kind.spec().passive_yield {
                 let tech_scaled = (amount * faction.tech.economy_percent()) / 100;
@@ -608,6 +645,12 @@ impl World {
             u.cooldown = next_cooldown;
         }
         match unit.order {
+            Order::Idle
+                if unit.kind == UnitKind::Caravan
+                    && self.tick.0.is_multiple_of(ECONOMY_INTERVAL) =>
+            {
+                self.start_trade(&unit)
+            }
             Order::Idle => self.step_idle_aggro(id, &unit),
             Order::MoveTo(target) => {
                 let speed = self.effective_speed(&unit);
@@ -622,6 +665,8 @@ impl World {
             Order::Gather(node_id) => self.step_gather(id, &unit, node_id, next_cooldown),
             Order::Attack(target_id) => self.step_attack(id, &unit, target_id, next_cooldown),
             Order::Work(building) => self.step_work(&unit, building),
+            Order::Construct => {}
+            Order::Trade(route) => self.step_trade(&unit, route),
         }
     }
 
@@ -927,10 +972,14 @@ fn nearest_border_owner(
 fn credit_opening_income(faction: &mut Faction, kind: ResourceKind, tick: Tick) {
     let rate = OPENING_INCOME_RATE * faction.tech.economy_percent() / 100;
     let rate = rate * faction.nation.resource_yield_pct(kind) / 100;
+    credit_rate(&mut faction.resources, kind, rate, tick);
+}
+
+fn credit_rate(resources: &mut Resources, kind: ResourceKind, rate: i32, tick: Tick) {
     let second = ((tick.0 / ECONOMY_INTERVAL - 1) % OPENING_INCOME_PERIOD as u64) as i32;
     let amount =
         rate * (second + 1) / OPENING_INCOME_PERIOD - rate * second / OPENING_INCOME_PERIOD;
-    faction.resources.add_kind(kind, amount);
+    resources.add_kind(kind, amount);
 }
 
 fn starting_positions(map_size: i32, count: usize) -> Vec<(i32, i32)> {

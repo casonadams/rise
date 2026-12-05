@@ -201,9 +201,12 @@ fn bottom_bar(ctrl: Controller) -> impl IntoElement {
                         if let Some(winner) = h.winner {
                             format!("Victory: {winner}")
                         } else if let Some(choice) = h.build_mode {
+                            placement_label(choice, &h)
+                        } else if let Some((kind, ticks)) = h.construction {
                             format!(
-                                "Placing: {} (click in borders, Esc to cancel)",
-                                choice.label()
+                                "{} site: {}s of work left",
+                                kind.spec().label,
+                                ticks.div_ceil(TICKS_PER_SECOND)
                             )
                         } else {
                             format!("Selected: {} ({})", h.selected_label, h.selected_count)
@@ -217,56 +220,73 @@ fn bottom_bar(ctrl: Controller) -> impl IntoElement {
                     text("Drag: box-select | Right-click: order/rally | WASD: pan | Wheel: zoom")
                         .text_xs()
                         .text_color(rgb(TEXT_MUTED)),
+                )
+                .child(
+                    text(move || {
+                        let (built, limit) = ctrl.hud.get().cities;
+                        format!("Cities: {built}/{limit}")
+                    })
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED)),
                 ),
         )
         .child(command_buttons(ctrl))
 }
 
+fn placement_label(choice: BuildChoice, hud: &HudState) -> String {
+    let label = choice.label();
+    let kind = choice.building_kind();
+    if kind == BuildingKind::City && hud.cities.0 >= hud.cities.1 {
+        "City limit reached: research Civic".into()
+    } else if kind == BuildingKind::Market && hud.tech.commerce == 0 {
+        "Market requires Commerce 1".into()
+    } else if kind.requires_builder() {
+        format!("Placing {label}: select a Citizen first; green sites are valid")
+    } else {
+        format!("Placing: {label} (click in borders, Esc to cancel)")
+    }
+}
+
 fn train_button(ctrl: Controller, kind: UnitKind) -> impl IntoElement {
-    view()
-        .px_3()
-        .py_2()
-        .rounded_md()
-        .bg(rgb(BG_SECONDARY))
-        .active(|s| s.opacity(0.75))
-        .on_press(move || ctrl.dispatch(Action::QueueTrain(kind)))
-        .child(
-            text(move || format!("+ {}", kind.era_label(ctrl.hud.get().age)))
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(TEXT_MAIN)),
-        )
+    text_button(
+        text(move || format!("+ {}", kind.era_label(ctrl.hud.get().age))),
+        false,
+        move || ctrl.dispatch(Action::QueueTrain(kind)),
+    )
 }
 
 fn command_buttons(ctrl: Controller) -> impl IntoElement {
-    view()
-        .flex_row()
-        .gap_2()
-        .child(train_button(ctrl, UnitKind::Citizen))
-        .child(train_button(ctrl, UnitKind::Scout))
-        .child(train_button(ctrl, UnitKind::Hoplite))
-        .child(train_button(ctrl, UnitKind::Slinger))
-        .child(train_button(ctrl, UnitKind::Cavalry))
-        .child(train_button(ctrl, UnitKind::Siege))
-        .child(train_button(ctrl, UnitKind::SupplyWagon))
-        .child(button("Build Farm", false, move || {
-            ctrl.dispatch(Action::StartBuild(BuildChoice::Building(
-                BuildingKind::Farm,
-            )));
-        }))
-        .child(button("Build Barracks", true, move || {
-            ctrl.dispatch(Action::StartBuild(BuildChoice::Building(
-                BuildingKind::Barracks,
-            )));
-        }))
-        .child(button("Build Library", false, move || {
-            ctrl.dispatch(Action::StartBuild(BuildChoice::Building(
-                BuildingKind::Library,
-            )));
-        }))
-        .child(button("Build Pyramids", false, move || {
-            ctrl.dispatch(Action::StartBuild(BuildChoice::Wonder(
-                WonderKind::Pyramids,
-            )));
-        }))
+    let mut units = view().flex_row().gap_2();
+    for kind in [
+        UnitKind::Citizen,
+        UnitKind::Scout,
+        UnitKind::Hoplite,
+        UnitKind::Slinger,
+        UnitKind::Cavalry,
+        UnitKind::Siege,
+        UnitKind::SupplyWagon,
+        UnitKind::Caravan,
+    ] {
+        units = units.child(train_button(ctrl, kind));
+    }
+    let mut buildings = view().flex_row().gap_2();
+    for (label, choice) in [
+        ("Build City", BuildChoice::Building(BuildingKind::City)),
+        ("Build Market", BuildChoice::Building(BuildingKind::Market)),
+        ("Build Farm", BuildChoice::Building(BuildingKind::Farm)),
+        (
+            "Build Barracks",
+            BuildChoice::Building(BuildingKind::Barracks),
+        ),
+        (
+            "Build Library",
+            BuildChoice::Building(BuildingKind::Library),
+        ),
+        ("Build Pyramids", BuildChoice::Wonder(WonderKind::Pyramids)),
+    ] {
+        buildings = buildings.child(button(label, false, move || {
+            ctrl.dispatch(Action::StartBuild(choice))
+        }));
+    }
+    view().gap_1().child(units).child(buildings)
 }

@@ -38,6 +38,7 @@ impl Default for MeshLibrary {
             Building(BuildingKind::Barracks),
             Building(BuildingKind::Library),
             Building(BuildingKind::Wonder),
+            Building(BuildingKind::Market),
             Unit(UnitKind::Citizen),
             Unit(UnitKind::Hoplite),
             Unit(UnitKind::Slinger),
@@ -45,6 +46,7 @@ impl Default for MeshLibrary {
             Unit(UnitKind::Siege),
             Unit(UnitKind::SupplyWagon),
             Unit(UnitKind::Scout),
+            Unit(UnitKind::Caravan),
             Resource(ResourceKind::Food),
             Resource(ResourceKind::Timber),
             Resource(ResourceKind::Metal),
@@ -117,6 +119,13 @@ fn building_mesh(kind: BuildingKind) -> Mesh {
             &[(0.72, 0.0, 0.16, 0.72, STONE)],
             &[(0.16, 0.68, 1.45, ROOF_GOLD), (1.4, 0.2, 0.3, TEAM)],
         ),
+        BuildingKind::Market => (
+            &[
+                (0.58, 0.0, 0.15, 0.48, STONE),
+                (0.45, 0.15, 0.44, 0.32, WOOD),
+            ],
+            &[(0.44, 0.5, 0.28, TEAM)],
+        ),
     };
     let mut mesh = Mesh::default();
     for &(half_x, bottom, top, half_z, paint) in walls {
@@ -172,6 +181,11 @@ fn procedural_mesh(key: MeshKey) -> Mesh {
                 Vec3::new(0.17, 0.73, 0.02),
                 WOOD,
             );
+        }
+        MeshKey::Unit(UnitKind::Caravan) => {
+            cube(&mut m, 0.31, 0.0, 0.22, 0.17, WOOD);
+            cube(&mut m, 0.19, 0.22, 0.43, 0.15, WHEAT);
+            m.add_pyramid(Vec3::new(0.0, 0.43, 0.0), 0.21, 0.16, TEAM);
         }
         MeshKey::Resource(kind) => return resource_mesh(kind),
     }
