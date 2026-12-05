@@ -1,0 +1,757 @@
+use std::collections::{BTreeMap, VecDeque};
+
+use serde::{Deserialize, Serialize};
+
+use crate::fixed::{FIXED_SCALE, Vec2};
+use crate::map::{Map, ResourceNode, Terrain};
+use crate::rng::Rng;
+use crate::types::{
+    Age, BuildingKind, Command, EntityId, FactionId, Order, ResourceKind, Resources,
+    TICKS_PER_SECOND, Tick, UnitKind,
+};
+
+const DEFAULT_MAP_SIZE: i32 = 48;
+const GATHER_RANGE: i32 = FIXED_SCALE * 2;
+const GATHER_AMOUNT: i32 = 8;
+const ATTRITION_INTERVAL: u64 = 40;
+const ATTRITION_DAMAGE: i32 = 3;
+const ECONOMY_INTERVAL: u64 = TICKS_PER_SECOND as u64;
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Faction {
+    pub id: FactionId,
+    pub name: String,
+    pub age: Age,
+    pub resources: Resources,
+    pub defeated: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Unit {
+    pub id: EntityId,
+    pub owner: FactionId,
+    pub kind: UnitKind,
+    pub pos: Vec2,
+    pub hp: i32,
+    pub cooldown: u16,
+    pub order: Order,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct TrainOrder {
+    pub kind: UnitKind,
+    pub ticks_left: u16,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Building {
+    pub id: EntityId,
+    pub owner: FactionId,
+    pub kind: BuildingKind,
+    pub tile: (i32, i32),
+    pub hp: i32,
+    pub queue: VecDeque<TrainOrder>,
+}
+
+impl Building {
+    pub const fn center(&self) -> Vec2 {
+        Vec2::from_tile(self.tile.0, self.tile.1)
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct World {
+    pub tick: Tick,
+    pub seed: u64,
+    pub map: Map,
+    pub factions: BTreeMap<FactionId, Faction>,
+    pub units: BTreeMap<EntityId, Unit>,
+    pub buildings: BTreeMap<EntityId, Building>,
+    pub nodes: BTreeMap<EntityId, ResourceNode>,
+    pub winner: Option<FactionId>,
+    next_id: u32,
+}
+
+impl World {
+    pub fn new_skirmish(seed: u64, faction_names: &[&str]) -> Self {
+        let mut rng = Rng::from_seed(seed);
+        let mut next_id = 1u32;
+        let (map, generated_nodes) =
+            Map::generate_skirmish(DEFAULT_MAP_SIZE, DEFAULT_MAP_SIZE, &mut rng, &mut next_id);
+
+        let mut world = Self {
+            tick: Tick(0),
+            seed,
+            map,
+            factions: BTreeMap::new(),
+            units: BTreeMap::new(),
+            buildings: BTreeMap::new(),
+            nodes: generated_nodes.into_iter().map(|n| (n.id, n)).collect(),
+            winner: None,
+            next_id,
+        };
+
+        let starts = starting_positions(DEFAULT_MAP_SIZE, faction_names.len());
+        for (index, (&name, &start)) in faction_names.iter().zip(&starts).enumerate() {
+            let faction_id = FactionId(index as u8);
+            world.factions.insert(
+                faction_id,
+                Faction {
+                    id: faction_id,
+                    name: name.to_owned(),
+                    age: Age::Ancient,
+                    resources: Resources::starting(),
+                    defeated: false,
+                },
+            );
+            world.spawn_starting_base(faction_id, start);
+        }
+        world.recompute_borders();
+        world
+    }
+
+    fn alloc_id(&mut self) -> EntityId {
+        let id = EntityId(self.next_id);
+        self.next_id += 1;
+        id
+    }
+
+    fn spawn_starting_base(&mut self, owner: FactionId, city_tile: (i32, i32)) {
+        for dy in -3..=3 {
+            for dx in -3..=3 {
+                if let Some(idx) = self.map.index(city_tile.0 + dx, city_tile.1 + dy) {
+                    self.map.tiles[idx] = Terrain::Grass;
+                }
+            }
+        }
+        self.spawn_building(owner, BuildingKind::City, city_tile);
+        self.spawn_unit(
+            owner,
+            UnitKind::Citizen,
+            Vec2::from_tile(city_tile.0 + 2, city_tile.1 + 1),
+        );
+        self.spawn_unit(
+            owner,
+            UnitKind::Citizen,
+            Vec2::from_tile(city_tile.0 + 2, city_tile.1 - 1),
+        );
+        self.spawn_unit(
+            owner,
+            UnitKind::Hoplite,
+            Vec2::from_tile(city_tile.0 - 2, city_tile.1 + 2),
+        );
+
+        let local_nodes = [
+            (ResourceKind::Timber, (city_tile.0 + 4, city_tile.1 - 3)),
+            (ResourceKind::Metal, (city_tile.0 - 4, city_tile.1 - 3)),
+            (ResourceKind::Food, (city_tile.0 + 3, city_tile.1 + 4)),
+        ];
+        for (kind, (nx, ny)) in local_nodes {
+            if self.map.in_bounds(nx, ny) {
+                let id = self.alloc_id();
+                self.nodes.insert(
+                    id,
+                    ResourceNode {
+                        id,
+                        kind,
+                        pos: Vec2::from_tile(nx, ny),
+                        remaining: 800,
+                    },
+                );
+            }
+        }
+    }
+
+    fn spawn_building(
+        &mut self,
+        owner: FactionId,
+        kind: BuildingKind,
+        tile: (i32, i32),
+    ) -> EntityId {
+        let id = self.alloc_id();
+        self.buildings.insert(
+            id,
+            Building {
+                id,
+                owner,
+                kind,
+                tile,
+                hp: kind.spec().max_hp,
+                queue: VecDeque::new(),
+            },
+        );
+        id
+    }
+
+    fn spawn_unit(&mut self, owner: FactionId, kind: UnitKind, pos: Vec2) -> EntityId {
+        let id = self.alloc_id();
+        self.units.insert(
+            id,
+            Unit {
+                id,
+                owner,
+                kind,
+                pos,
+                hp: kind.spec().max_hp,
+                cooldown: 0,
+                order: Order::Idle,
+            },
+        );
+        id
+    }
+
+    pub fn population_used(&self, owner: FactionId) -> u16 {
+        let active: u16 = self
+            .units
+            .values()
+            .filter(|u| u.owner == owner)
+            .map(|u| u.kind.spec().pop_cost)
+            .sum();
+        let queued: u16 = self
+            .buildings
+            .values()
+            .filter(|b| b.owner == owner)
+            .flat_map(|b| b.queue.iter())
+            .map(|t| t.kind.spec().pop_cost)
+            .sum();
+        active + queued
+    }
+
+    pub fn population_cap(&self, owner: FactionId) -> u16 {
+        self.buildings
+            .values()
+            .filter(|b| b.owner == owner)
+            .map(|b| b.kind.spec().pop_cap)
+            .sum()
+    }
+
+    pub fn step(&mut self, commands: &[(FactionId, Command)]) {
+        if self.winner.is_some() {
+            return;
+        }
+        self.tick = self.tick.next();
+        for (faction, cmd) in commands {
+            self.apply_command(*faction, cmd);
+        }
+        self.step_economy();
+        self.step_training();
+        self.step_units();
+        self.step_attrition();
+        self.cleanup_destroyed();
+        self.update_victory();
+    }
+
+    fn apply_command(&mut self, actor: FactionId, cmd: &Command) {
+        if self.factions.get(&actor).is_none_or(|f| f.defeated) {
+            return;
+        }
+        match cmd {
+            Command::Move { units, target } => self.order_move(actor, units, *target),
+            Command::Attack { units, target } => self.order_attack(actor, units, *target),
+            Command::Gather { units, node } => self.order_gather(actor, units, *node),
+            Command::Train { building, kind } => self.try_train(actor, *building, *kind),
+            Command::Build { kind, tile } => self.try_build(actor, *kind, *tile),
+            Command::AdvanceAge => self.try_advance_age(actor),
+        }
+    }
+
+    fn order_move(&mut self, actor: FactionId, units: &[EntityId], target: Vec2) {
+        let clamped = self.clamp_pos(target);
+        for id in units {
+            if let Some(u) = self.units.get_mut(id)
+                && u.owner == actor
+            {
+                u.order = Order::MoveTo(clamped);
+            }
+        }
+    }
+
+    fn order_attack(&mut self, actor: FactionId, units: &[EntityId], target: EntityId) {
+        for id in units {
+            if let Some(u) = self.units.get_mut(id)
+                && u.owner == actor
+            {
+                u.order = Order::Attack(target);
+            }
+        }
+    }
+
+    fn order_gather(&mut self, actor: FactionId, units: &[EntityId], node: EntityId) {
+        if !self.nodes.contains_key(&node) {
+            return;
+        }
+        for id in units {
+            if let Some(u) = self.units.get_mut(id)
+                && u.owner == actor
+                && u.kind == UnitKind::Citizen
+            {
+                u.order = Order::Gather(node);
+            }
+        }
+    }
+
+    fn try_train(&mut self, actor: FactionId, building_id: EntityId, kind: UnitKind) {
+        let can_train = self
+            .buildings
+            .get(&building_id)
+            .is_some_and(|b| b.owner == actor && b.kind.can_train(kind) && b.queue.len() < 5);
+        if !can_train {
+            return;
+        }
+        let spec = kind.spec();
+        if self.population_used(actor) + spec.pop_cost > self.population_cap(actor) {
+            return;
+        }
+        if let Some(faction) = self.factions.get_mut(&actor)
+            && faction.resources.spend(spec.cost)
+            && let Some(building) = self.buildings.get_mut(&building_id)
+        {
+            building.queue.push_back(TrainOrder {
+                kind,
+                ticks_left: spec.train_ticks,
+            });
+        }
+    }
+
+    fn try_build(&mut self, actor: FactionId, kind: BuildingKind, tile: (i32, i32)) {
+        if !self.can_place_building(actor, kind, tile) {
+            return;
+        }
+        let cost = kind.spec().cost;
+        if let Some(faction) = self.factions.get_mut(&actor)
+            && faction.resources.spend(cost)
+        {
+            self.spawn_building(actor, kind, tile);
+            if kind.spec().border_radius > 0 {
+                self.recompute_borders();
+            }
+        }
+    }
+
+    pub fn can_place_building(
+        &self,
+        actor: FactionId,
+        kind: BuildingKind,
+        tile: (i32, i32),
+    ) -> bool {
+        if !self.map.is_passable(tile.0, tile.1) {
+            return false;
+        }
+        if kind != BuildingKind::City && self.map.owner_at(tile.0, tile.1) != Some(actor) {
+            return false;
+        }
+        let occupied = self.buildings.values().any(|b| {
+            let dx = (b.tile.0 - tile.0).abs();
+            let dy = (b.tile.1 - tile.1).abs();
+            dx < 2 && dy < 2
+        });
+        !occupied
+    }
+
+    fn try_advance_age(&mut self, actor: FactionId) {
+        let Some(faction) = self.factions.get_mut(&actor) else {
+            return;
+        };
+        if let (Some(next_age), Some(cost)) = (faction.age.next(), faction.age.advance_cost())
+            && faction.resources.spend(cost)
+        {
+            faction.age = next_age;
+        }
+    }
+
+    fn step_economy(&mut self) {
+        if !self.tick.0.is_multiple_of(ECONOMY_INTERVAL) {
+            return;
+        }
+        let yields: Vec<(FactionId, ResourceKind, i32)> = self
+            .buildings
+            .values()
+            .filter_map(|b| {
+                b.kind
+                    .spec()
+                    .passive_yield
+                    .map(|(k, amt)| (b.owner, k, amt))
+            })
+            .collect();
+        for (owner, kind, amount) in yields {
+            if let Some(faction) = self.factions.get_mut(&owner) {
+                faction.resources.add_kind(kind, amount);
+            }
+        }
+    }
+
+    fn step_training(&mut self) {
+        let mut spawned = Vec::new();
+        for building in self.buildings.values_mut() {
+            if let Some(front) = building.queue.front_mut() {
+                front.ticks_left = front.ticks_left.saturating_sub(1);
+                if front.ticks_left == 0 {
+                    let done = building.queue.pop_front();
+                    if let Some(order) = done {
+                        let spawn_pos = Vec2::from_tile(building.tile.0 + 2, building.tile.1);
+                        spawned.push((building.owner, order.kind, spawn_pos));
+                    }
+                }
+            }
+        }
+        for (owner, kind, pos) in spawned {
+            let clamped = self.clamp_pos(pos);
+            self.spawn_unit(owner, kind, clamped);
+        }
+    }
+
+    fn step_units(&mut self) {
+        let ids: Vec<EntityId> = self.units.keys().copied().collect();
+        for id in ids {
+            self.step_single_unit(id);
+        }
+    }
+
+    fn step_single_unit(&mut self, id: EntityId) {
+        let Some(unit) = self.units.get(&id).cloned() else {
+            return;
+        };
+        let next_cooldown = unit.cooldown.saturating_sub(1);
+        if let Some(u) = self.units.get_mut(&id) {
+            u.cooldown = next_cooldown;
+        }
+        let spec = unit.kind.spec();
+        match unit.order {
+            Order::Idle => {}
+            Order::MoveTo(target) => {
+                let next_pos = unit.pos.step_toward(target, spec.speed_per_tick);
+                if let Some(u) = self.units.get_mut(&id) {
+                    u.pos = next_pos;
+                    if next_pos == target {
+                        u.order = Order::Idle;
+                    }
+                }
+            }
+            Order::Gather(node_id) => self.step_gather(id, &unit, node_id, next_cooldown),
+            Order::Attack(target_id) => self.step_attack(id, &unit, target_id, next_cooldown),
+        }
+    }
+
+    fn step_gather(&mut self, id: EntityId, unit: &Unit, node_id: EntityId, cooldown: u16) {
+        let Some(node) = self.nodes.get(&node_id).cloned() else {
+            if let Some(u) = self.units.get_mut(&id) {
+                u.order = Order::Idle;
+            }
+            return;
+        };
+        if unit.pos.distance(node.pos) > GATHER_RANGE {
+            let next_pos = unit
+                .pos
+                .step_toward(node.pos, unit.kind.spec().speed_per_tick);
+            if let Some(u) = self.units.get_mut(&id) {
+                u.pos = next_pos;
+            }
+            return;
+        }
+        if cooldown == 0 {
+            let taken = node.remaining.min(GATHER_AMOUNT);
+            if let Some(n) = self.nodes.get_mut(&node_id) {
+                n.remaining -= taken;
+            }
+            if let Some(faction) = self.factions.get_mut(&unit.owner) {
+                faction.resources.add_kind(node.kind, taken);
+            }
+            if let Some(u) = self.units.get_mut(&id) {
+                u.cooldown = unit.kind.spec().cooldown_ticks;
+            }
+        }
+    }
+
+    fn step_attack(&mut self, id: EntityId, unit: &Unit, target_id: EntityId, cooldown: u16) {
+        let target_pos = self.entity_position(target_id);
+        let Some(target_pos) = target_pos else {
+            if let Some(u) = self.units.get_mut(&id) {
+                u.order = Order::Idle;
+            }
+            return;
+        };
+        let spec = unit.kind.spec();
+        if unit.pos.distance(target_pos) > spec.range {
+            let next_pos = unit.pos.step_toward(target_pos, spec.speed_per_tick);
+            if let Some(u) = self.units.get_mut(&id) {
+                u.pos = next_pos;
+            }
+            return;
+        }
+        if cooldown == 0 {
+            if let Some(target_unit) = self.units.get_mut(&target_id) {
+                target_unit.hp -= spec.attack;
+            } else if let Some(target_building) = self.buildings.get_mut(&target_id) {
+                target_building.hp -= spec.attack;
+            }
+            if let Some(u) = self.units.get_mut(&id) {
+                u.cooldown = spec.cooldown_ticks;
+            }
+        }
+    }
+
+    fn step_attrition(&mut self) {
+        if !self.tick.0.is_multiple_of(ATTRITION_INTERVAL) {
+            return;
+        }
+        for unit in self.units.values_mut() {
+            let (tx, ty) = unit.pos.to_tile();
+            if let Some(tile_owner) = self.map.owner_at(tx, ty)
+                && tile_owner != unit.owner
+            {
+                unit.hp -= ATTRITION_DAMAGE;
+            }
+        }
+    }
+
+    fn cleanup_destroyed(&mut self) {
+        self.units.retain(|_, u| u.hp > 0);
+        let prev_buildings = self.buildings.len();
+        self.buildings.retain(|_, b| b.hp > 0);
+        self.nodes.retain(|_, n| n.remaining > 0);
+        if self.buildings.len() != prev_buildings {
+            self.recompute_borders();
+        }
+    }
+
+    fn update_victory(&mut self) {
+        for (&fid, faction) in &mut self.factions {
+            let has_city = self
+                .buildings
+                .values()
+                .any(|b| b.owner == fid && b.kind == BuildingKind::City);
+            if !has_city {
+                faction.defeated = true;
+            }
+        }
+        let alive: Vec<FactionId> = self
+            .factions
+            .values()
+            .filter(|f| !f.defeated)
+            .map(|f| f.id)
+            .collect();
+        if self.factions.len() > 1 && alive.len() == 1 {
+            self.winner = Some(alive[0]);
+        }
+    }
+
+    pub fn recompute_borders(&mut self) {
+        self.map.owners.fill(None);
+        let emitters: Vec<(FactionId, (i32, i32), i32)> = self
+            .buildings
+            .values()
+            .filter(|b| b.kind.spec().border_radius > 0)
+            .map(|b| (b.owner, b.tile, b.kind.spec().border_radius))
+            .collect();
+
+        for y in 0..self.map.height {
+            for x in 0..self.map.width {
+                if self.map.terrain_at(x, y) == Terrain::Water {
+                    continue;
+                }
+                if let (Some(owner), Some(idx)) =
+                    (nearest_border_owner(x, y, &emitters), self.map.index(x, y))
+                {
+                    self.map.owners[idx] = Some(owner);
+                }
+            }
+        }
+    }
+
+    fn entity_position(&self, id: EntityId) -> Option<Vec2> {
+        if let Some(u) = self.units.get(&id) {
+            Some(u.pos)
+        } else {
+            self.buildings.get(&id).map(Building::center)
+        }
+    }
+
+    fn clamp_pos(&self, pos: Vec2) -> Vec2 {
+        let max_x = (self.map.width - 2) * FIXED_SCALE;
+        let max_y = (self.map.height - 2) * FIXED_SCALE;
+        Vec2::new(
+            pos.x.clamp(FIXED_SCALE, max_x),
+            pos.y.clamp(FIXED_SCALE, max_y),
+        )
+    }
+
+    pub fn checksum(&self) -> [u8; 32] {
+        #[expect(clippy::expect_used, reason = "derived Serialize on World cannot fail")]
+        let bytes = postcard::to_allocvec(self).expect("World serialization cannot fail");
+        *blake3::hash(&bytes).as_bytes()
+    }
+}
+
+fn nearest_border_owner(
+    x: i32,
+    y: i32,
+    emitters: &[(FactionId, (i32, i32), i32)],
+) -> Option<FactionId> {
+    emitters
+        .iter()
+        .filter_map(|&(owner, (bx, by), radius)| {
+            let dx = x - bx;
+            let dy = y - by;
+            let dist_sq = dx * dx + dy * dy;
+            (dist_sq <= radius * radius).then_some((owner, dist_sq))
+        })
+        .min_by_key(|&(_, dist_sq)| dist_sq)
+        .map(|(owner, _)| owner)
+}
+
+fn starting_positions(map_size: i32, count: usize) -> Vec<(i32, i32)> {
+    let margin = 8;
+    let far = map_size - margin - 1;
+    let mid = map_size / 2;
+    let slots = [
+        (margin, margin),
+        (far, far),
+        (far, margin),
+        (margin, far),
+        (mid, margin),
+        (mid, far),
+        (margin, mid),
+        (far, mid),
+    ];
+    slots.into_iter().take(count).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identical_seeds_and_commands_produce_identical_checksums() {
+        let mut a = World::new_skirmish(42, &["Rome", "Egypt"]);
+        let mut b = World::new_skirmish(42, &["Rome", "Egypt"]);
+        assert_eq!(a.checksum(), b.checksum());
+
+        let unit_id = a
+            .units
+            .values()
+            .find(|u| u.owner == FactionId(0))
+            .unwrap()
+            .id;
+        let cmd = vec![(
+            FactionId(0),
+            Command::Move {
+                units: vec![unit_id],
+                target: Vec2::from_tile(20, 20),
+            },
+        )];
+        for _ in 0..50 {
+            a.step(&cmd);
+            b.step(&cmd);
+        }
+        assert_eq!(a.checksum(), b.checksum());
+    }
+
+    #[test]
+    fn citizen_gathers_resources_from_node() {
+        let mut world = World::new_skirmish(7, &["Greece", "Persia"]);
+        let (citizen, citizen_pos) = world
+            .units
+            .values()
+            .find(|u| u.owner == FactionId(0) && u.kind == UnitKind::Citizen)
+            .map(|u| (u.id, u.pos))
+            .unwrap();
+        let node = world
+            .nodes
+            .values()
+            .filter(|n| n.kind == ResourceKind::Timber)
+            .min_by_key(|n| citizen_pos.distance_sq(n.pos))
+            .unwrap()
+            .id;
+        let before = world.factions[&FactionId(0)].resources.timber;
+
+        world.step(&[(
+            FactionId(0),
+            Command::Gather {
+                units: vec![citizen],
+                node,
+            },
+        )]);
+        for _ in 0..120 {
+            world.step(&[]);
+        }
+        assert!(world.factions[&FactionId(0)].resources.timber > before);
+    }
+
+    #[test]
+    fn building_and_training_consumes_resources_and_spawns_unit() {
+        let mut world = World::new_skirmish(99, &["Rome", "Carthage"]);
+        let city_tile = world
+            .buildings
+            .values()
+            .find(|b| b.owner == FactionId(0) && b.kind == BuildingKind::City)
+            .unwrap()
+            .tile;
+        let build_tile = (city_tile.0 + 3, city_tile.1);
+        world.step(&[(
+            FactionId(0),
+            Command::Build {
+                kind: BuildingKind::Barracks,
+                tile: build_tile,
+            },
+        )]);
+        let barracks_id = world
+            .buildings
+            .values()
+            .find(|b| b.owner == FactionId(0) && b.kind == BuildingKind::Barracks)
+            .expect("barracks should be built")
+            .id;
+
+        let count_before = world
+            .units
+            .values()
+            .filter(|u| u.owner == FactionId(0) && u.kind == UnitKind::Hoplite)
+            .count();
+
+        world.step(&[(
+            FactionId(0),
+            Command::Train {
+                building: barracks_id,
+                kind: UnitKind::Hoplite,
+            },
+        )]);
+        for _ in 0..UnitKind::Hoplite.spec().train_ticks + 2 {
+            world.step(&[]);
+        }
+        let count_after = world
+            .units
+            .values()
+            .filter(|u| u.owner == FactionId(0) && u.kind == UnitKind::Hoplite)
+            .count();
+        assert_eq!(count_after, count_before + 1);
+    }
+
+    #[test]
+    fn enemy_units_in_hostile_borders_suffer_attrition() {
+        let mut world = World::new_skirmish(5, &["Rome", "Egypt"]);
+        let enemy_city = world
+            .buildings
+            .values()
+            .find(|b| b.owner == FactionId(1) && b.kind == BuildingKind::City)
+            .unwrap()
+            .tile;
+        let invader = world.spawn_unit(
+            FactionId(0),
+            UnitKind::Hoplite,
+            Vec2::from_tile(enemy_city.0 - 2, enemy_city.1),
+        );
+        let hp_before = world.units[&invader].hp;
+        for _ in 0..ATTRITION_INTERVAL {
+            world.step(&[]);
+        }
+        assert!(world.units[&invader].hp < hp_before);
+    }
+
+    #[test]
+    fn advancing_age_spends_resources_and_promotes_faction() {
+        let mut world = World::new_skirmish(11, &["Rome"]);
+        world.factions.get_mut(&FactionId(0)).unwrap().resources =
+            Resources::new(500, 500, 500, 500, 500, 0);
+        world.step(&[(FactionId(0), Command::AdvanceAge)]);
+        assert_eq!(world.factions[&FactionId(0)].age, Age::Classical);
+    }
+}

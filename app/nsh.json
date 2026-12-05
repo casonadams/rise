@@ -1,0 +1,13 @@
+{
+  "name": "Rise",
+  "id": "io.github.casonadams.rise",
+  "version": "0.1.0",
+  "build": 1,
+  "rust": ".",
+  "root": "App",
+  "appearance": "dark",
+  "web": {
+    "base": "/rise/",
+    "host": "./host.js"
+  }
+}

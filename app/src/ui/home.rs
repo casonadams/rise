@@ -1,0 +1,120 @@
+use nsh_base::input;
+use nsh_core::prelude::*;
+use rise_net::RoomCode;
+
+use crate::game::{Action, Controller};
+use crate::identity::{save_name, saved_name};
+use crate::ui::style::{BG_PANEL, TEXT_GOLD, TEXT_MAIN, TEXT_MUTED, button};
+
+pub(crate) fn screen(ctrl: Controller) -> impl IntoElement {
+    let name = signal(saved_name());
+    let code_input = signal(String::new());
+    let error = signal(Option::<String>::None);
+
+    view().flex_1().items_center().justify_center().p_6().child(
+        view()
+            .w(px(420.0))
+            .p_6()
+            .rounded_xl()
+            .bg(rgb(BG_PANEL))
+            .gap_4()
+            .child(
+                text("RISE")
+                    .text_3xl()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(TEXT_GOLD)),
+            )
+            .child(
+                text("Historical RTS in Rust + nsh + iroh")
+                    .text_sm()
+                    .text_color(rgb(TEXT_MUTED)),
+            )
+            .child(empire_name_field(name))
+            .child(play_buttons(ctrl, name))
+            .child(join_room_row(ctrl, name, code_input, error))
+            .child(
+                text(move || {
+                    error
+                        .get()
+                        .or_else(|| ctrl.notice.get())
+                        .unwrap_or_default()
+                })
+                .text_xs()
+                .text_color(rgb(TEXT_MAIN)),
+            ),
+    )
+}
+
+fn empire_name_field(name: Signal<String>) -> impl IntoElement {
+    view()
+        .gap_1()
+        .child(text("Empire Name").text_xs().text_color(rgb(TEXT_MUTED)))
+        .child(
+            input()
+                .value(move || name.get())
+                .placeholder("Commander")
+                .on_change(move |v: &str| {
+                    save_name(v);
+                    name.set(v.to_owned());
+                }),
+        )
+}
+
+fn play_buttons(ctrl: Controller, name: Signal<String>) -> impl IntoElement {
+    view()
+        .flex_row()
+        .gap_2()
+        .child(button("Play Solo Skirmish", true, move || {
+            let player = non_empty_name(&name.get());
+            ctrl.dispatch(Action::StartSolo { name: player });
+        }))
+        .child(button("Host Online (iroh)", false, move || {
+            let player = non_empty_name(&name.get());
+            ctrl.dispatch(Action::HostOnline { name: player });
+        }))
+}
+
+fn join_room_row(
+    ctrl: Controller,
+    name: Signal<String>,
+    code_input: Signal<String>,
+    error: Signal<Option<String>>,
+) -> impl IntoElement {
+    view()
+        .gap_2()
+        .child(text("Join Room Code").text_xs().text_color(rgb(TEXT_MUTED)))
+        .child(
+            view()
+                .flex_row()
+                .gap_2()
+                .child(
+                    view().flex_1().child(
+                        input()
+                            .value(move || code_input.get())
+                            .placeholder("ABC234")
+                            .on_change(move |v: &str| code_input.set(v.to_owned())),
+                    ),
+                )
+                .child(button("Join", false, move || {
+                    match RoomCode::parse(&code_input.get()) {
+                        Ok(code) => {
+                            error.set(None);
+                            ctrl.dispatch(Action::JoinOnline {
+                                name: non_empty_name(&name.get()),
+                                code,
+                            });
+                        }
+                        Err(e) => error.set(Some(e.to_string())),
+                    }
+                })),
+        )
+}
+
+fn non_empty_name(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        "Commander".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}

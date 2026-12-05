@@ -1,0 +1,4 @@
+exclude = ["vendor/**", "**/target/**", "**/dist/**"]
+max-cognitive = 15
+max-cyclomatic = 15
+table = true

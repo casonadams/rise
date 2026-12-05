@@ -1,0 +1,24 @@
+[package]
+name = "rise-net"
+description = "Room codes, deterministic lockstep coordinator, and iroh P2P transport for Rise."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rise-core.workspace = true
+serde.workspace = true
+postcard.workspace = true
+blake3.workspace = true
+iroh.workspace = true
+n0-future.workspace = true
+async-channel.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

@@ -1,0 +1,151 @@
+use nsh_core::prelude::*;
+use rise_core::{BuildingKind, UnitKind};
+
+use crate::game::{Action, Controller};
+use crate::ui::style::{BG_PANEL, TEXT_GOLD, TEXT_MAIN, TEXT_MUTED, button, stat_pill};
+
+pub(crate) fn screen(ctrl: Controller) -> impl IntoElement {
+    view()
+        .flex_1()
+        .child(top_bar(ctrl))
+        .child(battlefield(ctrl))
+        .child(bottom_bar(ctrl))
+}
+
+fn top_bar(ctrl: Controller) -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .px_4()
+        .py_2()
+        .bg(rgb(BG_PANEL))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(stat_pill("Food", move || {
+                    ctrl.hud.get().resources.food.to_string()
+                }))
+                .child(stat_pill("Timber", move || {
+                    ctrl.hud.get().resources.timber.to_string()
+                }))
+                .child(stat_pill("Metal", move || {
+                    ctrl.hud.get().resources.metal.to_string()
+                }))
+                .child(stat_pill("Wealth", move || {
+                    ctrl.hud.get().resources.wealth.to_string()
+                }))
+                .child(stat_pill("Know", move || {
+                    ctrl.hud.get().resources.knowledge.to_string()
+                }))
+                .child(stat_pill("Pop", move || {
+                    let h = ctrl.hud.get();
+                    format!("{}/{}", h.pop_used, h.pop_cap)
+                })),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .child(
+                    text(move || {
+                        let code = ctrl
+                            .room_code
+                            .get()
+                            .map(|c| format!("Room {c}  |  "))
+                            .unwrap_or_default();
+                        format!("{code}{}", ctrl.hud.get().age.label())
+                    })
+                    .text_sm()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(TEXT_GOLD)),
+                )
+                .child(button("Advance Age", true, move || {
+                    ctrl.dispatch(Action::AdvanceAge);
+                }))
+                .child(button("Menu", false, move || {
+                    ctrl.dispatch(Action::Leave);
+                })),
+        )
+}
+
+fn battlefield(ctrl: Controller) -> impl IntoElement {
+    native("rise.viewport")
+        .flex_1()
+        .on_native_event(move |e: &NativeEvent| match &*e.name {
+            "click" => {
+                let x = e.data["x"].as_f64().unwrap_or(0.0) as f32;
+                let y = e.data["y"].as_f64().unwrap_or(0.0) as f32;
+                let button = e.data["button"].as_u64().unwrap_or(0) as u8;
+                ctrl.dispatch(Action::Click { x, y, button });
+            }
+            "pan" => {
+                let dx = e.data["dx"].as_f64().unwrap_or(0.0) as f32;
+                let dy = e.data["dy"].as_f64().unwrap_or(0.0) as f32;
+                ctrl.dispatch(Action::Pan { dx, dy });
+            }
+            "zoom" => {
+                let delta = e.data["delta"].as_f64().unwrap_or(0.0) as f32;
+                ctrl.dispatch(Action::Zoom { delta });
+            }
+            _ => {}
+        })
+}
+
+fn bottom_bar(ctrl: Controller) -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .px_4()
+        .py_2()
+        .bg(rgb(BG_PANEL))
+        .child(
+            view()
+                .gap_1()
+                .child(
+                    text(move || {
+                        let h = ctrl.hud.get();
+                        if let Some(winner) = h.winner {
+                            format!("Victory: {winner}")
+                        } else {
+                            format!("Selected: {} ({})", h.selected_label, h.selected_count)
+                        }
+                    })
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(TEXT_MAIN)),
+                )
+                .child(
+                    text("Left-click: select | Right-click: move/gather/attack | Shift+drag: pan | Wheel: zoom")
+                        .text_xs()
+                        .text_color(rgb(TEXT_MUTED)),
+                ),
+        )
+        .child(
+            view()
+                .flex_row()
+                .gap_2()
+                .child(button("+ Citizen", false, move || {
+                    ctrl.dispatch(Action::QueueTrain(UnitKind::Citizen));
+                }))
+                .child(button("+ Hoplite", false, move || {
+                    ctrl.dispatch(Action::QueueTrain(UnitKind::Hoplite));
+                }))
+                .child(button("+ Slinger", false, move || {
+                    ctrl.dispatch(Action::QueueTrain(UnitKind::Slinger));
+                }))
+                .child(button("Build Farm", false, move || {
+                    ctrl.dispatch(Action::QuickBuild(BuildingKind::Farm));
+                }))
+                .child(button("Build Barracks", true, move || {
+                    ctrl.dispatch(Action::QuickBuild(BuildingKind::Barracks));
+                }))
+                .child(button("Build Library", false, move || {
+                    ctrl.dispatch(Action::QuickBuild(BuildingKind::Library));
+                })),
+        )
+}

@@ -1,0 +1,28 @@
+{
+  "license": "CC0-1.0",
+  "sources": [
+    { "id": "kenney-castle", "name": "Kenney Castle Kit", "url": "https://kenney.nl/assets/castle-kit" },
+    { "id": "kenney-nature", "name": "Kenney Nature Kit", "url": "https://kenney.nl/assets/nature-kit" },
+    { "id": "kenney-city", "name": "Kenney City Kit", "url": "https://kenney.nl/assets/city-kit-commercial" },
+    { "id": "kenney-watercraft", "name": "Kenney Watercraft Kit", "url": "https://kenney.nl/assets/watercraft-kit" },
+    { "id": "quaternius-medieval", "name": "Quaternius Medieval Village Pack", "url": "https://quaternius.com/" }
+  ],
+  "buildings": {
+    "Ancient": {
+      "City": "models/ancient/city_keep.glb",
+      "Farm": "models/ancient/farm_mill.glb",
+      "Woodcutter": "models/ancient/woodcutter.glb",
+      "Mine": "models/ancient/mine.glb",
+      "Barracks": "models/ancient/barracks.glb",
+      "Library": "models/ancient/library.glb"
+    }
+  },
+  "units": {
+    "Ancient": {
+      "Citizen": "models/ancient/citizen.glb",
+      "Hoplite": "models/ancient/hoplite.glb",
+      "Slinger": "models/ancient/slinger.glb",
+      "Cavalry": "models/ancient/cavalry.glb"
+    }
+  }
+}

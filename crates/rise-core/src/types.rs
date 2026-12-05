@@ -1,0 +1,350 @@
+use serde::{Deserialize, Serialize};
+
+use crate::fixed::{FIXED_SCALE, Vec2};
+
+pub const TICKS_PER_SECOND: u32 = 20;
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FactionId(pub u8);
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct EntityId(pub u32);
+
+#[derive(
+    Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash,
+)]
+pub struct Tick(pub u64);
+
+impl Tick {
+    pub const fn next(self) -> Self {
+        Self(self.0 + 1)
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Age {
+    Ancient,
+    Classical,
+    Medieval,
+    Gunpowder,
+    Enlightenment,
+    Industrial,
+    Modern,
+    Information,
+}
+
+impl Age {
+    pub const fn next(self) -> Option<Self> {
+        match self {
+            Self::Ancient => Some(Self::Classical),
+            Self::Classical => Some(Self::Medieval),
+            Self::Medieval => Some(Self::Gunpowder),
+            Self::Gunpowder => Some(Self::Enlightenment),
+            Self::Enlightenment => Some(Self::Industrial),
+            Self::Industrial => Some(Self::Modern),
+            Self::Modern => Some(Self::Information),
+            Self::Information => None,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Ancient => "Ancient Age",
+            Self::Classical => "Classical Age",
+            Self::Medieval => "Medieval Age",
+            Self::Gunpowder => "Gunpowder Age",
+            Self::Enlightenment => "Enlightenment Age",
+            Self::Industrial => "Industrial Age",
+            Self::Modern => "Modern Age",
+            Self::Information => "Information Age",
+        }
+    }
+
+    pub const fn advance_cost(self) -> Option<Resources> {
+        match self {
+            Self::Ancient => Some(Resources::new(200, 150, 0, 100, 100, 0)),
+            Self::Classical => Some(Resources::new(350, 250, 150, 200, 200, 0)),
+            Self::Medieval => Some(Resources::new(500, 350, 300, 350, 350, 0)),
+            Self::Gunpowder => Some(Resources::new(700, 450, 450, 500, 500, 0)),
+            Self::Enlightenment => Some(Resources::new(900, 600, 600, 700, 700, 0)),
+            Self::Industrial => Some(Resources::new(1200, 750, 800, 900, 900, 200)),
+            Self::Modern => Some(Resources::new(1500, 900, 1000, 1200, 1200, 500)),
+            Self::Information => None,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ResourceKind {
+    Food,
+    Timber,
+    Metal,
+    Wealth,
+    Knowledge,
+    Oil,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Resources {
+    pub food: i32,
+    pub timber: i32,
+    pub metal: i32,
+    pub wealth: i32,
+    pub knowledge: i32,
+    pub oil: i32,
+}
+
+impl Resources {
+    pub const fn new(
+        food: i32,
+        timber: i32,
+        metal: i32,
+        wealth: i32,
+        knowledge: i32,
+        oil: i32,
+    ) -> Self {
+        Self {
+            food,
+            timber,
+            metal,
+            wealth,
+            knowledge,
+            oil,
+        }
+    }
+
+    pub const fn starting() -> Self {
+        Self::new(300, 250, 100, 150, 50, 0)
+    }
+
+    pub const fn can_afford(self, cost: Self) -> bool {
+        self.food >= cost.food
+            && self.timber >= cost.timber
+            && self.metal >= cost.metal
+            && self.wealth >= cost.wealth
+            && self.knowledge >= cost.knowledge
+            && self.oil >= cost.oil
+    }
+
+    pub fn spend(&mut self, cost: Self) -> bool {
+        if !self.can_afford(cost) {
+            return false;
+        }
+        self.food -= cost.food;
+        self.timber -= cost.timber;
+        self.metal -= cost.metal;
+        self.wealth -= cost.wealth;
+        self.knowledge -= cost.knowledge;
+        self.oil -= cost.oil;
+        true
+    }
+
+    pub fn add_kind(&mut self, kind: ResourceKind, amount: i32) {
+        match kind {
+            ResourceKind::Food => self.food += amount,
+            ResourceKind::Timber => self.timber += amount,
+            ResourceKind::Metal => self.metal += amount,
+            ResourceKind::Wealth => self.wealth += amount,
+            ResourceKind::Knowledge => self.knowledge += amount,
+            ResourceKind::Oil => self.oil += amount,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum UnitKind {
+    Citizen,
+    Hoplite,
+    Slinger,
+    Cavalry,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnitSpec {
+    pub label: &'static str,
+    pub cost: Resources,
+    pub max_hp: i32,
+    pub attack: i32,
+    pub range: i32,
+    pub speed_per_tick: i32,
+    pub cooldown_ticks: u16,
+    pub train_ticks: u16,
+    pub pop_cost: u16,
+}
+
+impl UnitKind {
+    pub const fn spec(self) -> UnitSpec {
+        match self {
+            Self::Citizen => UnitSpec {
+                label: "Citizen",
+                cost: Resources::new(50, 0, 0, 0, 0, 0),
+                max_hp: 45,
+                attack: 4,
+                range: FIXED_SCALE,
+                speed_per_tick: 120,
+                cooldown_ticks: 24,
+                train_ticks: 60,
+                pop_cost: 1,
+            },
+            Self::Hoplite => UnitSpec {
+                label: "Hoplite",
+                cost: Resources::new(40, 20, 15, 0, 0, 0),
+                max_hp: 110,
+                attack: 14,
+                range: FIXED_SCALE,
+                speed_per_tick: 110,
+                cooldown_ticks: 20,
+                train_ticks: 70,
+                pop_cost: 1,
+            },
+            Self::Slinger => UnitSpec {
+                label: "Slinger",
+                cost: Resources::new(30, 35, 0, 0, 0, 0),
+                max_hp: 65,
+                attack: 11,
+                range: FIXED_SCALE * 5,
+                speed_per_tick: 125,
+                cooldown_ticks: 22,
+                train_ticks: 65,
+                pop_cost: 1,
+            },
+            Self::Cavalry => UnitSpec {
+                label: "Light Horse",
+                cost: Resources::new(70, 0, 30, 20, 0, 0),
+                max_hp: 150,
+                attack: 18,
+                range: FIXED_SCALE + 200,
+                speed_per_tick: 175,
+                cooldown_ticks: 18,
+                train_ticks: 90,
+                pop_cost: 2,
+            },
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum BuildingKind {
+    City,
+    Farm,
+    Woodcutter,
+    Mine,
+    Barracks,
+    Library,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BuildingSpec {
+    pub label: &'static str,
+    pub cost: Resources,
+    pub max_hp: i32,
+    pub footprint: i32,
+    pub border_radius: i32,
+    pub pop_cap: u16,
+    pub passive_yield: Option<(ResourceKind, i32)>,
+}
+
+impl BuildingKind {
+    pub const fn spec(self) -> BuildingSpec {
+        match self {
+            Self::City => BuildingSpec {
+                label: "City",
+                cost: Resources::new(0, 250, 0, 100, 0, 0),
+                max_hp: 1200,
+                footprint: 3,
+                border_radius: 10,
+                pop_cap: 25,
+                passive_yield: Some((ResourceKind::Wealth, 2)),
+            },
+            Self::Farm => BuildingSpec {
+                label: "Farm",
+                cost: Resources::new(0, 60, 0, 0, 0, 0),
+                max_hp: 250,
+                footprint: 2,
+                border_radius: 0,
+                pop_cap: 0,
+                passive_yield: Some((ResourceKind::Food, 5)),
+            },
+            Self::Woodcutter => BuildingSpec {
+                label: "Woodcutter Camp",
+                cost: Resources::new(0, 50, 0, 0, 0, 0),
+                max_hp: 250,
+                footprint: 2,
+                border_radius: 0,
+                pop_cap: 0,
+                passive_yield: Some((ResourceKind::Timber, 5)),
+            },
+            Self::Mine => BuildingSpec {
+                label: "Mine",
+                cost: Resources::new(0, 80, 0, 0, 0, 0),
+                max_hp: 300,
+                footprint: 2,
+                border_radius: 0,
+                pop_cap: 0,
+                passive_yield: Some((ResourceKind::Metal, 4)),
+            },
+            Self::Barracks => BuildingSpec {
+                label: "Barracks",
+                cost: Resources::new(0, 120, 30, 0, 0, 0),
+                max_hp: 550,
+                footprint: 2,
+                border_radius: 3,
+                pop_cap: 5,
+                passive_yield: None,
+            },
+            Self::Library => BuildingSpec {
+                label: "Library",
+                cost: Resources::new(0, 100, 0, 80, 0, 0),
+                max_hp: 400,
+                footprint: 2,
+                border_radius: 2,
+                pop_cap: 0,
+                passive_yield: Some((ResourceKind::Knowledge, 4)),
+            },
+        }
+    }
+
+    pub const fn can_train(self, unit: UnitKind) -> bool {
+        matches!(
+            (self, unit),
+            (Self::City, UnitKind::Citizen)
+                | (
+                    Self::Barracks,
+                    UnitKind::Hoplite | UnitKind::Slinger | UnitKind::Cavalry
+                )
+        )
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Order {
+    Idle,
+    MoveTo(Vec2),
+    Attack(EntityId),
+    Gather(EntityId),
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub enum Command {
+    Move {
+        units: Vec<EntityId>,
+        target: Vec2,
+    },
+    Attack {
+        units: Vec<EntityId>,
+        target: EntityId,
+    },
+    Gather {
+        units: Vec<EntityId>,
+        node: EntityId,
+    },
+    Train {
+        building: EntityId,
+        kind: UnitKind,
+    },
+    Build {
+        kind: BuildingKind,
+        tile: (i32, i32),
+    },
+    AdvanceAge,
+}
