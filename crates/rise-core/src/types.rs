@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::fixed::{FIXED_SCALE, Vec2};
+use crate::tech::TechTrack;
 
 pub const TICKS_PER_SECOND: u32 = 20;
 
@@ -360,5 +361,6 @@ pub enum Command {
         kind: BuildingKind,
         tile: (i32, i32),
     },
+    Research(TechTrack),
     AdvanceAge,
 }

@@ -1,7 +1,8 @@
 use std::collections::VecDeque;
 
 use rise_core::{
-    Age, BuildingKind, Command, EntityId, FIXED_SCALE, FactionId, Resources, UnitKind, World, ai,
+    Age, BuildingKind, Command, EntityId, FIXED_SCALE, FactionId, Resources, TechLevels, UnitKind,
+    World, ai,
 };
 use rise_net::{SeatInfo, SeatKind, TICKS_PER_TURN, TurnBatch, build_world_from_seats};
 use rise_render::{IsoCamera, SelectRect};
@@ -12,6 +13,7 @@ use rise_render::{PlacementGhost, RenderOverlay};
 pub(crate) struct HudState {
     pub(crate) resources: Resources,
     pub(crate) age: Age,
+    pub(crate) tech: TechLevels,
     pub(crate) pop_used: u16,
     pub(crate) pop_cap: u16,
     pub(crate) tick: u64,
@@ -26,6 +28,7 @@ impl Default for HudState {
         Self {
             resources: Resources::starting(),
             age: Age::Ancient,
+            tech: TechLevels::default(),
             pop_used: 0,
             pop_cap: 0,
             tick: 0,
@@ -131,6 +134,7 @@ impl MatchState {
         HudState {
             resources: f.resources,
             age: f.age,
+            tech: f.tech,
             pop_used: self.world.population_used(self.local_faction),
             pop_cap: self.world.population_cap(self.local_faction),
             tick: self.world.tick.0,
@@ -181,6 +185,14 @@ impl MatchState {
     }
 
     pub(crate) fn handle_click(&mut self, x: f32, y: f32, button: u8) {
+        if button == 0
+            && let Some((tx, ty)) =
+                self.camera
+                    .minimap_hit_test(x, y, self.world.map.width, self.world.map.height)
+        {
+            self.camera.focus_tile(tx, ty);
+            return;
+        }
         let world_pos = self.camera.screen_to_world(x, y);
         if button == 2 {
             if self.build_mode.take().is_some() {

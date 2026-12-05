@@ -4,7 +4,7 @@ use rise_core::{BuildingKind, EntityId, FactionId, Visibility, World};
 use wasm_bindgen::JsCast;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
-use crate::camera::IsoCamera;
+use crate::camera::{IsoCamera, MINIMAP_MARGIN, MINIMAP_SIZE};
 use crate::mesh::{Mesh, Rgb, Vec3};
 use crate::primitives::{MeshKey, MeshLibrary};
 use crate::scene::{
@@ -13,8 +13,6 @@ use crate::scene::{
 };
 
 const SUN_DIR: Vec3 = Vec3::new(0.45, 0.85, 0.25);
-const MINIMAP_SIZE: f64 = 144.0;
-const MINIMAP_MARGIN: f64 = 12.0;
 
 pub struct Canvas2dRenderer {
     canvas: HtmlCanvasElement,
@@ -240,13 +238,14 @@ impl Canvas2dRenderer {
 
     fn draw_minimap(&self, world: &World, viewer: FactionId, cam: &IsoCamera) {
         let ctx = &self.ctx;
-        let ox = MINIMAP_MARGIN;
-        let oy = f64::from(cam.viewport_h) - MINIMAP_SIZE - MINIMAP_MARGIN;
-        let cell_w = MINIMAP_SIZE / f64::from(world.map.width);
-        let cell_h = MINIMAP_SIZE / f64::from(world.map.height);
+        let map_size = f64::from(MINIMAP_SIZE);
+        let ox = f64::from(MINIMAP_MARGIN);
+        let oy = f64::from(cam.viewport_h) - map_size - ox;
+        let cell_w = map_size / f64::from(world.map.width);
+        let cell_h = map_size / f64::from(world.map.height);
 
         ctx.set_fill_style_str("#09111a");
-        ctx.fill_rect(ox - 2.0, oy - 2.0, MINIMAP_SIZE + 4.0, MINIMAP_SIZE + 4.0);
+        ctx.fill_rect(ox - 2.0, oy - 2.0, map_size + 4.0, map_size + 4.0);
 
         for y in 0..world.map.height {
             for x in 0..world.map.width {
@@ -275,7 +274,7 @@ impl Canvas2dRenderer {
         ctx.set_line_width(1.2);
         ctx.stroke_rect(cx - 10.0, cy - 8.0, 20.0, 16.0);
         ctx.set_stroke_style_str("#475569");
-        ctx.stroke_rect(ox - 2.0, oy - 2.0, MINIMAP_SIZE + 4.0, MINIMAP_SIZE + 4.0);
+        ctx.stroke_rect(ox - 2.0, oy - 2.0, map_size + 4.0, map_size + 4.0);
     }
 
     fn draw_selection_ring(&self, sx: f32, sy: f32, radius: f32) {

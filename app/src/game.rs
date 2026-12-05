@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use async_channel::{Receiver, Sender};
 use nsh_core::prelude::*;
-use rise_core::{BuildingKind, Command, TICKS_PER_SECOND, UnitKind};
+use rise_core::{BuildingKind, Command, TICKS_PER_SECOND, TechTrack, UnitKind};
 use rise_net::{RoomCode, SeatInfo};
 use rise_render::SelectRect;
 
@@ -35,6 +35,7 @@ pub(crate) enum Action {
     Zoom { delta: f32 },
     QueueTrain(UnitKind),
     StartBuild(BuildingKind),
+    Research(TechTrack),
     AdvanceAge,
 }
 
@@ -200,6 +201,7 @@ async fn handle_action(ctrl: Controller, rt: &Rc<RefCell<Runtime>>, action: Acti
         | Action::Zoom { .. }
         | Action::QueueTrain(_)
         | Action::StartBuild(_)
+        | Action::Research(_)
         | Action::AdvanceAge) => {
             if let Some(m) = rt.borrow_mut().match_state.as_mut() {
                 apply_match_action(ctrl, m, &other);
@@ -298,6 +300,7 @@ fn apply_match_action(ctrl: Controller, m: &mut MatchState, action: &Action) {
             m.build_mode = Some(kind);
             ctrl.hud.set(m.hud());
         }
+        Action::Research(track) => m.pending_commands.push(Command::Research(track)),
         Action::AdvanceAge => m.pending_commands.push(Command::AdvanceAge),
         Action::StartSolo { .. }
         | Action::HostOnline { .. }

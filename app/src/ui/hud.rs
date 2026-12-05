@@ -1,9 +1,11 @@
 use nsh_core::prelude::*;
-use rise_core::{BuildingKind, UnitKind};
+use rise_core::{BuildingKind, TechTrack, UnitKind};
 use rise_render::SelectRect;
 
 use crate::game::{Action, Controller};
-use crate::ui::style::{BG_PANEL, TEXT_GOLD, TEXT_MAIN, TEXT_MUTED, button, stat_pill};
+use crate::ui::style::{
+    BG_PANEL, BG_SECONDARY, TEXT_GOLD, TEXT_MAIN, TEXT_MUTED, button, stat_pill,
+};
 
 pub(crate) fn screen(ctrl: Controller) -> impl IntoElement {
     view()
@@ -50,7 +52,8 @@ fn top_bar(ctrl: Controller) -> impl IntoElement {
             view()
                 .flex_row()
                 .items_center()
-                .gap_3()
+                .gap_2()
+                .child(tech_strip(ctrl))
                 .child(
                     text(move || {
                         let code = ctrl
@@ -71,6 +74,34 @@ fn top_bar(ctrl: Controller) -> impl IntoElement {
                     ctrl.dispatch(Action::Leave);
                 })),
         )
+}
+
+fn tech_strip(ctrl: Controller) -> impl IntoElement {
+    let mut row = view().flex_row().items_center().gap_1();
+    for track in TechTrack::ALL {
+        row = row.child(
+            view()
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .bg(rgb(BG_SECONDARY))
+                .active(|s| s.opacity(0.75))
+                .on_press(move || ctrl.dispatch(Action::Research(track)))
+                .child(
+                    text(move || {
+                        format!(
+                            "{} {}",
+                            track.short_label(),
+                            ctrl.hud.get().tech.level(track)
+                        )
+                    })
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(TEXT_MAIN)),
+                ),
+        );
+    }
+    row
 }
 
 fn battlefield(ctrl: Controller) -> impl IntoElement {

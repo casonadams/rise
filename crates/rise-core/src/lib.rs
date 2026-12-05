@@ -3,6 +3,7 @@ pub mod fixed;
 pub mod map;
 pub mod rng;
 pub mod sim;
+pub mod tech;
 pub mod types;
 pub mod vision;
 
@@ -10,6 +11,7 @@ pub use fixed::{FIXED_SCALE, Vec2};
 pub use map::{Map, ResourceNode, Terrain};
 pub use rng::Rng;
 pub use sim::{Building, Faction, TrainOrder, World};
+pub use tech::{MAX_TECH_LEVEL, TechLevels, TechTrack};
 pub use types::{
     Age, BuildingKind, BuildingSpec, Command, EntityId, FactionId, Order, ResourceKind, Resources,
     TICKS_PER_SECOND, Tick, UnitKind, UnitSpec,

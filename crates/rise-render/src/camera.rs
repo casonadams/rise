@@ -2,6 +2,8 @@ use rise_core::{FIXED_SCALE, Vec2};
 
 const BASE_TILE_W: f32 = 44.0;
 const BASE_TILE_H: f32 = 22.0;
+pub const MINIMAP_SIZE: f32 = 144.0;
+pub const MINIMAP_MARGIN: f32 = 12.0;
 
 #[derive(Clone, Copy, Debug)]
 pub struct IsoCamera {
@@ -82,6 +84,17 @@ impl IsoCamera {
         let (sx, sy) = self.tile_to_screen(tile_x + local_x, tile_y + local_z);
         (sx, sy - local_y * BASE_TILE_H * 1.15 * self.zoom)
     }
+
+    pub fn minimap_hit_test(&self, sx: f32, sy: f32, map_w: i32, map_h: i32) -> Option<(i32, i32)> {
+        let ox = MINIMAP_MARGIN;
+        let oy = self.viewport_h - MINIMAP_SIZE - MINIMAP_MARGIN;
+        if sx < ox || sx > ox + MINIMAP_SIZE || sy < oy || sy > oy + MINIMAP_SIZE {
+            return None;
+        }
+        let tx = (((sx - ox) / MINIMAP_SIZE) * map_w as f32).floor() as i32;
+        let ty = (((sy - oy) / MINIMAP_SIZE) * map_h as f32).floor() as i32;
+        Some((tx.clamp(0, map_w - 1), ty.clamp(0, map_h - 1)))
+    }
 }
 
 #[cfg(test)]
@@ -96,5 +109,17 @@ mod tests {
         let back = cam.screen_to_world(sx, sy);
         assert!((back.x - world.x).abs() <= 2);
         assert!((back.y - world.y).abs() <= 2);
+    }
+
+    #[test]
+    fn minimap_hit_test_maps_inside_and_rejects_outside() {
+        let cam = IsoCamera::new(1280.0, 720.0);
+        assert_eq!(cam.minimap_hit_test(600.0, 300.0, 48, 48), None);
+        let center_x = MINIMAP_MARGIN + MINIMAP_SIZE * 0.5;
+        let center_y = 720.0 - MINIMAP_MARGIN - MINIMAP_SIZE * 0.5;
+        assert_eq!(
+            cam.minimap_hit_test(center_x, center_y, 48, 48),
+            Some((24, 24))
+        );
     }
 }

@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::fixed::{FIXED_SCALE, Vec2};
 use crate::map::{Map, ResourceNode, Terrain};
 use crate::rng::Rng;
+use crate::tech::{TechLevels, TechTrack};
 use crate::types::{
     Age, BuildingKind, Command, EntityId, FactionId, Order, ResourceKind, Resources,
     TICKS_PER_SECOND, Tick, UnitKind,
@@ -24,6 +25,7 @@ pub struct Faction {
     pub name: String,
     pub age: Age,
     pub resources: Resources,
+    pub tech: TechLevels,
     pub defeated: bool,
 }
 
@@ -104,6 +106,7 @@ impl World {
                     name: name.to_owned(),
                     age: Age::Ancient,
                     resources: Resources::starting(),
+                    tech: TechLevels::default(),
                     defeated: false,
                 },
             );
@@ -226,11 +229,17 @@ impl World {
     }
 
     pub fn population_cap(&self, owner: FactionId) -> u16 {
-        self.buildings
+        let base: u16 = self
+            .buildings
             .values()
             .filter(|b| b.owner == owner)
             .map(|b| b.kind.spec().pop_cap)
-            .sum()
+            .sum();
+        let bonus = self
+            .factions
+            .get(&owner)
+            .map_or(0, |f| f.tech.pop_cap_bonus());
+        base + bonus
     }
 
     pub fn step(&mut self, commands: &[(FactionId, Command)]) {
@@ -274,8 +283,12 @@ impl World {
         }
         for unit in self.units.values() {
             let (tx, ty) = unit.pos.to_tile();
+            let bonus = self
+                .factions
+                .get(&unit.owner)
+                .map_or(0, |f| f.tech.vision_bonus());
             if let Some(grid) = self.vision.get_mut(&unit.owner) {
-                grid.reveal_circle(&self.map, tx, ty, unit.kind.spec().vision_radius);
+                grid.reveal_circle(&self.map, tx, ty, unit.kind.spec().vision_radius + bonus);
             }
         }
     }
@@ -290,6 +303,7 @@ impl World {
             Command::Gather { units, node } => self.order_gather(actor, units, *node),
             Command::Train { building, kind } => self.try_train(actor, *building, *kind),
             Command::Build { kind, tile } => self.try_build(actor, *kind, *tile),
+            Command::Research(track) => self.try_research(actor, *track),
             Command::AdvanceAge => self.try_advance_age(actor),
         }
     }
@@ -387,14 +401,38 @@ impl World {
         !occupied
     }
 
+    fn try_research(&mut self, actor: FactionId, track: TechTrack) {
+        let has_library = self
+            .buildings
+            .values()
+            .any(|b| b.owner == actor && b.kind == BuildingKind::Library);
+        if !has_library {
+            return;
+        }
+        let Some(faction) = self.factions.get_mut(&actor) else {
+            return;
+        };
+        let Some(cost) = faction.tech.next_cost(track) else {
+            return;
+        };
+        if faction.resources.spend(cost) && faction.tech.increment(track) {
+            if track == TechTrack::Civic {
+                self.recompute_borders();
+            } else if track == TechTrack::Science {
+                self.recompute_vision();
+            }
+        }
+    }
+
     fn try_advance_age(&mut self, actor: FactionId) {
         let Some(faction) = self.factions.get_mut(&actor) else {
             return;
         };
-        if let (Some(next_age), Some(cost)) = (faction.age.next(), faction.age.advance_cost())
-            && faction.resources.spend(cost)
-        {
-            faction.age = next_age;
+        if let (Some(next_age), Some(raw_cost)) = (faction.age.next(), faction.age.advance_cost()) {
+            let cost = faction.tech.discount(raw_cost);
+            if faction.resources.spend(cost) {
+                faction.age = next_age;
+            }
         }
     }
 
@@ -414,7 +452,8 @@ impl World {
             .collect();
         for (owner, kind, amount) in yields {
             if let Some(faction) = self.factions.get_mut(&owner) {
-                faction.resources.add_kind(kind, amount);
+                let scaled = (amount * faction.tech.economy_percent()) / 100;
+                faction.resources.add_kind(kind, scaled);
             }
         }
     }
@@ -518,10 +557,15 @@ impl World {
             return;
         }
         if cooldown == 0 {
+            let pct = self
+                .factions
+                .get(&unit.owner)
+                .map_or(100, |f| f.tech.attack_percent());
+            let damage = (spec.attack * pct) / 100;
             if let Some(target_unit) = self.units.get_mut(&target_id) {
-                target_unit.hp -= spec.attack;
+                target_unit.hp -= damage;
             } else if let Some(target_building) = self.buildings.get_mut(&target_id) {
-                target_building.hp -= spec.attack;
+                target_building.hp -= damage;
             }
             if let Some(u) = self.units.get_mut(&id) {
                 u.cooldown = spec.cooldown_ticks;
@@ -580,7 +624,13 @@ impl World {
             .buildings
             .values()
             .filter(|b| b.kind.spec().border_radius > 0)
-            .map(|b| (b.owner, b.tile, b.kind.spec().border_radius))
+            .map(|b| {
+                let bonus = self
+                    .factions
+                    .get(&b.owner)
+                    .map_or(0, |f| f.tech.border_bonus());
+                (b.owner, b.tile, b.kind.spec().border_radius + bonus)
+            })
             .collect();
 
         for y in 0..self.map.height {
@@ -792,5 +842,43 @@ mod tests {
             Resources::new(500, 500, 500, 500, 500, 0);
         world.step(&[(FactionId(0), Command::AdvanceAge)]);
         assert_eq!(world.factions[&FactionId(0)].age, Age::Classical);
+    }
+
+    #[test]
+    fn library_research_requires_library_and_expands_civic_borders() {
+        let mut world = World::new_skirmish(19, &["Rome"]);
+        world.factions.get_mut(&FactionId(0)).unwrap().resources =
+            Resources::new(500, 500, 500, 500, 500, 0);
+        world.step(&[(FactionId(0), Command::Research(TechTrack::Civic))]);
+        assert_eq!(world.factions[&FactionId(0)].tech.civic, 0);
+
+        let city = world
+            .buildings
+            .values()
+            .find(|b| b.owner == FactionId(0) && b.kind == BuildingKind::City)
+            .unwrap()
+            .tile;
+        world.step(&[(
+            FactionId(0),
+            Command::Build {
+                kind: BuildingKind::Library,
+                tile: (city.0 + 3, city.1),
+            },
+        )]);
+        let tiles_before = world
+            .map
+            .owners
+            .iter()
+            .filter(|&&o| o == Some(FactionId(0)))
+            .count();
+        world.step(&[(FactionId(0), Command::Research(TechTrack::Civic))]);
+        let tiles_after = world
+            .map
+            .owners
+            .iter()
+            .filter(|&&o| o == Some(FactionId(0)))
+            .count();
+        assert_eq!(world.factions[&FactionId(0)].tech.civic, 1);
+        assert!(tiles_after > tiles_before);
     }
 }
