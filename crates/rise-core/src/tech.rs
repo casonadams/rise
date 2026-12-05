@@ -25,6 +25,13 @@ impl TechTrack {
     }
 
     pub const fn base_cost(self, next_level: u8) -> Resources {
+        if next_level == 1 {
+            return match self {
+                Self::Military | Self::Civic => Resources::new(120, 0, 0, 0, 0, 0),
+                Self::Commerce => Resources::new(60, 60, 0, 0, 0, 0),
+                Self::Science => Resources::new(0, 120, 0, 50, 0, 0),
+            };
+        }
         let k = (next_level as i32) * 50;
         match self {
             Self::Military => Resources::new(k, 0, k / 2, 0, k, 0),
@@ -44,6 +51,14 @@ pub struct TechLevels {
 }
 
 impl TechLevels {
+    pub const CLASSICAL_TECH_REQUIREMENT: u16 = 2;
+
+    pub const fn classical_techs_missing(self) -> u16 {
+        let completed =
+            self.military as u16 + self.civic as u16 + self.commerce as u16 + self.science as u16;
+        Self::CLASSICAL_TECH_REQUIREMENT.saturating_sub(completed)
+    }
+
     pub const fn level(self, track: TechTrack) -> u8 {
         match track {
             TechTrack::Military => self.military,
@@ -119,7 +134,7 @@ mod tests {
         let base = tech.next_cost(TechTrack::Military).unwrap();
         assert!(tech.increment(TechTrack::Science));
         let discounted = tech.next_cost(TechTrack::Military).unwrap();
-        assert!(discounted.knowledge < base.knowledge);
+        assert!(discounted.food < base.food);
 
         for _ in 0..MAX_TECH_LEVEL {
             assert!(tech.increment(TechTrack::Military));

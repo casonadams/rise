@@ -1,11 +1,14 @@
 use nsh_core::prelude::*;
-use rise_core::{BuildingKind, TechTrack, UnitKind, WonderKind};
+use rise_core::{
+    Age, BuildingKind, ResearchProject, TICKS_PER_SECOND, TechLevels, TechTrack, UnitKind,
+    WonderKind,
+};
 use rise_render::SelectRect;
 
 use crate::game::{Action, Controller};
-use crate::match_state::BuildChoice;
+use crate::match_state::{BuildChoice, HudState};
 use crate::ui::style::{
-    BG_PANEL, BG_SECONDARY, TEXT_GOLD, TEXT_MAIN, TEXT_MUTED, button, stat_pill,
+    BG_PANEL, BG_SECONDARY, TEXT_GOLD, TEXT_MAIN, TEXT_MUTED, button, stat_pill, text_button,
 };
 
 pub(crate) fn screen(ctrl: Controller) -> impl IntoElement {
@@ -44,13 +47,42 @@ fn top_bar(ctrl: Controller) -> impl IntoElement {
                     .font_weight(FontWeight::BOLD)
                     .text_color(rgb(TEXT_GOLD)),
                 )
-                .child(button("Advance Age", true, move || {
-                    ctrl.dispatch(Action::AdvanceAge);
-                }))
+                .child(text_button(
+                    text(move || age_button_label(&ctrl.hud.get())),
+                    true,
+                    move || {
+                        ctrl.dispatch(Action::AdvanceAge);
+                    },
+                ))
                 .child(button("Menu", false, move || {
                     ctrl.dispatch(Action::Leave);
                 })),
         )
+}
+
+fn age_button_label(hud: &HudState) -> String {
+    let Some(next) = hud.age.next() else {
+        return "Final Age".into();
+    };
+    if let Some(status) = research_status(hud, ResearchProject::AdvanceTo(next)) {
+        return format!("{} {status}", next.label());
+    }
+    let missing = hud.tech.classical_techs_missing();
+    if next == Age::Classical && missing != 0 {
+        let required = TechLevels::CLASSICAL_TECH_REQUIREMENT;
+        return format!("Classical: {}/{required} techs", required - missing);
+    }
+    format!("Research {}", next.label())
+}
+
+fn research_status(hud: &HudState, project: ResearchProject) -> Option<String> {
+    hud.research
+        .iter()
+        .find(|(queued, _)| *queued == project)
+        .map(|(_, ticks)| match ticks {
+            Some(ticks) => format!("{}s", ticks.div_ceil(TICKS_PER_SECOND)),
+            None => "Queued".into(),
+        })
 }
 
 fn resource_strip(ctrl: Controller) -> impl IntoElement {
@@ -95,11 +127,13 @@ fn tech_strip(ctrl: Controller) -> impl IntoElement {
                 .on_press(move || ctrl.dispatch(Action::Research(track)))
                 .child(
                     text(move || {
-                        format!(
-                            "{} {}",
-                            track.short_label(),
-                            ctrl.hud.get().tech.level(track)
-                        )
+                        let hud = ctrl.hud.get();
+                        let label = track.short_label();
+                        let level = hud.tech.level(track);
+                        match research_status(&hud, ResearchProject::Technology(track)) {
+                            Some(status) => format!("{label} {level} ({status})"),
+                            None => format!("{label} {level}"),
+                        }
                     })
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)

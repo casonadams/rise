@@ -13,7 +13,7 @@ pub use fixed::{FIXED_SCALE, Vec2};
 pub use map::{Map, ResourceNode, Terrain};
 pub use nation::{Nation, NationSpec};
 pub use rng::Rng;
-pub use sim::{Building, Faction, TrainOrder, World};
+pub use sim::{Building, Faction, ResearchProject, TrainOrder, World};
 pub use tech::{MAX_TECH_LEVEL, TechLevels, TechTrack};
 pub use types::{
     Age, BuildingKind, BuildingSpec, Command, EntityId, FactionId, Order, ResourceKind, Resources,

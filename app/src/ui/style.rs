@@ -14,6 +14,14 @@ pub(crate) fn button(
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
     let label = label.into();
+    text_button(text(label), accent, on_press)
+}
+
+pub(crate) fn text_button(
+    label: Text,
+    accent: bool,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
     view()
         .px_3()
         .py_2()
@@ -22,7 +30,7 @@ pub(crate) fn button(
         .active(|s| s.opacity(0.75))
         .on_press(on_press)
         .child(
-            text(label)
+            label
                 .text_sm()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(TEXT_MAIN)),

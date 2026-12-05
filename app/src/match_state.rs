@@ -1,8 +1,8 @@
 use std::collections::VecDeque;
 
 use rise_core::{
-    Age, BuildingKind, Command, EntityId, FIXED_SCALE, FactionId, Nation, Resources, TechLevels,
-    UnitKind, WonderKind, World, ai,
+    Age, BuildingKind, Command, EntityId, FIXED_SCALE, FactionId, Nation, ResearchProject,
+    Resources, TechLevels, UnitKind, WonderKind, World, ai,
 };
 use rise_net::{SeatInfo, SeatKind, TICKS_PER_TURN, TurnBatch, build_world_from_seats};
 use rise_render::{IsoCamera, SelectRect};
@@ -36,6 +36,7 @@ pub(crate) struct HudState {
     pub(crate) resources: Resources,
     pub(crate) age: Age,
     pub(crate) tech: TechLevels,
+    pub(crate) research: Vec<(ResearchProject, Option<u32>)>,
     pub(crate) wonder_points: u16,
     pub(crate) pop_used: u16,
     pub(crate) pop_cap: u16,
@@ -52,6 +53,7 @@ impl Default for HudState {
             resources: Resources::starting(),
             age: Age::Ancient,
             tech: TechLevels::default(),
+            research: Vec::new(),
             wonder_points: 0,
             pop_used: 0,
             pop_cap: 0,
@@ -154,6 +156,7 @@ impl MatchState {
             resources: f.resources,
             age: f.age,
             tech: f.tech,
+            research: self.world.research_jobs(self.local_faction).collect(),
             wonder_points: self.world.wonder_points(self.local_faction),
             pop_used: self.world.population_used(self.local_faction),
             pop_cap: self.world.population_cap(self.local_faction),

@@ -1,3 +1,5 @@
+mod research;
+
 use std::collections::{BTreeMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
@@ -6,13 +8,16 @@ use crate::fixed::{FIXED_SCALE, Vec2};
 use crate::map::{Map, ResourceNode, Terrain};
 use crate::nation::Nation;
 use crate::rng::Rng;
-use crate::tech::{TechLevels, TechTrack};
+use crate::tech::TechLevels;
 use crate::types::{
     Age, BuildingKind, Command, EntityId, FactionId, Order, ResourceKind, Resources,
     TICKS_PER_SECOND, Tick, UnitKind,
 };
 use crate::vision::{Visibility, VisionGrid};
 use crate::wonder::{WONDER_VICTORY_POINTS, WonderKind};
+
+use self::research::ResearchJob;
+pub use self::research::ResearchProject;
 
 const DEFAULT_MAP_SIZE: i32 = 48;
 const GATHER_RANGE: i32 = FIXED_SCALE * 2;
@@ -83,6 +88,7 @@ pub struct World {
     pub vision: BTreeMap<FactionId, VisionGrid>,
     pub winner: Option<FactionId>,
     next_id: u32,
+    research: BTreeMap<EntityId, VecDeque<ResearchJob>>,
 }
 
 impl World {
@@ -112,6 +118,7 @@ impl World {
             vision: BTreeMap::new(),
             winner: None,
             next_id,
+            research: BTreeMap::new(),
         };
 
         let starts = starting_positions(DEFAULT_MAP_SIZE, entrants.len());
@@ -306,6 +313,7 @@ impl World {
         self.step_units();
         self.step_attrition();
         self.cleanup_destroyed();
+        self.step_research();
         if self.tick.0.is_multiple_of(4) {
             self.recompute_vision();
         }
@@ -356,7 +364,9 @@ impl World {
             Command::Build { kind, tile } => self.try_build(actor, *kind, *tile),
             Command::BuildWonder { kind, tile } => self.try_build_wonder(actor, *kind, *tile),
             Command::SetRally { building, target } => self.set_rally(actor, *building, *target),
-            Command::Research(track) => self.try_research(actor, *track),
+            Command::Research(track) => {
+                self.queue_research(actor, ResearchProject::Technology(*track))
+            }
             Command::AdvanceAge => self.try_advance_age(actor),
             Command::Work { units, building } => self.order_work(actor, units, *building),
         }
@@ -537,44 +547,6 @@ impl World {
             dx < 2 && dy < 2
         });
         !occupied
-    }
-
-    fn try_research(&mut self, actor: FactionId, track: TechTrack) {
-        let has_library = self
-            .buildings
-            .values()
-            .any(|b| b.owner == actor && b.kind == BuildingKind::Library);
-        if !has_library {
-            return;
-        }
-        let Some(faction) = self.factions.get_mut(&actor) else {
-            return;
-        };
-        let Some(raw_cost) = faction.tech.next_cost(track) else {
-            return;
-        };
-        let cost = faction.nation.scale_research_cost(raw_cost);
-        if faction.resources.spend(cost) && faction.tech.increment(track) {
-            if track == TechTrack::Civic {
-                self.recompute_borders();
-            } else if track == TechTrack::Science {
-                self.recompute_vision();
-            }
-        }
-    }
-
-    fn try_advance_age(&mut self, actor: FactionId) {
-        let Some(faction) = self.factions.get_mut(&actor) else {
-            return;
-        };
-        if let (Some(next_age), Some(raw_cost)) = (faction.age.next(), faction.age.advance_cost()) {
-            let cost = faction
-                .nation
-                .scale_research_cost(faction.tech.discount(raw_cost));
-            if faction.resources.spend(cost) {
-                faction.age = next_age;
-            }
-        }
     }
 
     fn step_economy(&mut self) {
@@ -981,6 +953,7 @@ fn starting_positions(map_size: i32, count: usize) -> Vec<(i32, i32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tech::TechTrack;
 
     #[test]
     fn small_town_starts_with_a_scout_and_staffed_economy() {
@@ -1192,12 +1165,91 @@ mod tests {
     }
 
     #[test]
-    fn advancing_age_spends_resources_and_promotes_faction() {
+    fn classical_requires_two_completed_technologies_then_finishes_on_time() {
         let mut world = World::new_skirmish(11, &["Rome"]);
-        world.factions.get_mut(&FactionId(0)).unwrap().resources =
-            Resources::new(500, 500, 500, 500, 500, 0);
-        world.step(&[(FactionId(0), Command::AdvanceAge)]);
-        assert_eq!(world.factions[&FactionId(0)].age, Age::Classical);
+        let owner = FactionId(0);
+        world.step(&[(owner, Command::Research(TechTrack::Military))]);
+        for _ in 1..267 {
+            world.step(&[]);
+        }
+        let food = world.factions[&owner].resources.food;
+        world.step(&[
+            (owner, Command::Research(TechTrack::Commerce)),
+            (owner, Command::AdvanceAge),
+        ]);
+        assert_eq!(world.factions[&owner].tech.commerce, 0);
+        assert_eq!(world.factions[&owner].resources.food, food - 60);
+        assert_eq!(world.research_jobs(owner).count(), 1);
+        for _ in 1..267 {
+            world.step(&[]);
+        }
+        world.factions.get_mut(&owner).unwrap().resources.food = 250;
+        world.step(&[(owner, Command::AdvanceAge), (owner, Command::AdvanceAge)]);
+        assert_eq!(world.factions[&owner].resources.food, 0);
+        for _ in 1..533 {
+            world.step(&[]);
+        }
+        assert_eq!(world.factions[&owner].age, Age::Ancient);
+        world.step(&[]);
+        assert_eq!(world.factions[&owner].age, Age::Classical);
+    }
+
+    #[test]
+    fn one_library_finishes_projects_in_order() {
+        let mut world = World::new_skirmish(19, &["Rome"]);
+        let owner = FactionId(0);
+        world.step(&[
+            (owner, Command::Research(TechTrack::Science)),
+            (owner, Command::Research(TechTrack::Civic)),
+            (owner, Command::Research(TechTrack::Science)),
+        ]);
+        assert_eq!(world.factions[&owner].resources.timber, 130);
+        for _ in 1..267 {
+            world.step(&[]);
+        }
+        assert_eq!(world.factions[&owner].tech.science, 1);
+        assert_eq!(world.factions[&owner].tech.civic, 0);
+        for _ in 0..242 {
+            world.step(&[]);
+        }
+        assert_eq!(world.factions[&owner].tech.civic, 0);
+        world.step(&[]);
+        assert_eq!(world.factions[&owner].tech.civic, 1);
+    }
+
+    #[test]
+    fn destroying_a_library_discards_its_projects() {
+        let mut world = World::new_skirmish(19, &["Rome"]);
+        let owner = FactionId(0);
+        world.step(&[(owner, Command::Research(TechTrack::Civic))]);
+
+        let library = world
+            .buildings
+            .values_mut()
+            .find(|b| b.kind == BuildingKind::Library)
+            .unwrap();
+        library.hp = 0;
+        for _ in 0..267 {
+            world.step(&[]);
+        }
+        assert_eq!(world.factions[&owner].tech.civic, 0);
+        assert_eq!(world.research_jobs(owner).count(), 0);
+    }
+
+    #[test]
+    fn two_libraries_complete_projects_in_parallel() {
+        let mut world = World::new_skirmish(19, &["Rome"]);
+        let owner = FactionId(0);
+        world.spawn_building(owner, BuildingKind::Library, (8, 14));
+        world.step(&[
+            (owner, Command::Research(TechTrack::Military)),
+            (owner, Command::Research(TechTrack::Civic)),
+        ]);
+        for _ in 1..267 {
+            world.step(&[]);
+        }
+        let tech = world.factions[&owner].tech;
+        assert_eq!((tech.military, tech.civic), (1, 1));
     }
 
     #[test]
@@ -1213,6 +1265,7 @@ mod tests {
         world.factions.get_mut(&FactionId(0)).unwrap().resources =
             Resources::new(500, 500, 500, 500, 500, 0);
         world.step(&[(FactionId(0), Command::Research(TechTrack::Civic))]);
+        assert_eq!(world.factions[&FactionId(0)].resources.food, 500);
         assert_eq!(world.factions[&FactionId(0)].tech.civic, 0);
 
         let city = world
@@ -1235,6 +1288,10 @@ mod tests {
             .filter(|&&o| o == Some(FactionId(0)))
             .count();
         world.step(&[(FactionId(0), Command::Research(TechTrack::Civic))]);
+        assert_eq!(world.factions[&FactionId(0)].tech.civic, 0);
+        for _ in 1..267 {
+            world.step(&[]);
+        }
         let tiles_after = world
             .map
             .owners

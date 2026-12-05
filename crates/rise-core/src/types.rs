@@ -64,7 +64,7 @@ impl Age {
 
     pub const fn advance_cost(self) -> Option<Resources> {
         match self {
-            Self::Ancient => Some(Resources::new(200, 150, 0, 100, 100, 0)),
+            Self::Ancient => Some(Resources::new(250, 0, 0, 0, 0, 0)),
             Self::Classical => Some(Resources::new(350, 250, 150, 200, 200, 0)),
             Self::Medieval => Some(Resources::new(500, 350, 300, 350, 350, 0)),
             Self::Gunpowder => Some(Resources::new(700, 450, 450, 500, 500, 0)),

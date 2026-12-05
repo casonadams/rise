@@ -86,3 +86,29 @@ pub fn decode<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> Result<T, FrameError> 
     }
     postcard::from_bytes(bytes).map_err(|e| FrameError::Codec(e.to_string()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rise_core::TechTrack;
+
+    #[test]
+    fn resynced_research_keeps_its_remaining_time() {
+        let mut world = World::new_skirmish(7, &["Rome"]);
+        let owner = FactionId(0);
+        world.step(&[(owner, Command::Research(TechTrack::Science))]);
+        for _ in 1..250 {
+            world.step(&[]);
+        }
+        let bytes = encode(&ToGuest::Resync(Box::new(world))).unwrap();
+        let ToGuest::Resync(mut restored) = decode(&bytes).unwrap() else {
+            unreachable!("expected resync frame");
+        };
+        for _ in 0..16 {
+            restored.step(&[]);
+        }
+        assert_eq!(restored.factions[&owner].tech.science, 0);
+        restored.step(&[]);
+        assert_eq!(restored.factions[&owner].tech.science, 1);
+    }
+}
