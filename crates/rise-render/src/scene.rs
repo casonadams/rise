@@ -1,13 +1,27 @@
-use rise_core::{BuildingKind, EntityId, FactionId, ResourceKind, Terrain, UnitKind, World};
+use rise_core::{
+    BuildingKind, EntityId, FIXED_SCALE, FactionId, ResourceKind, Terrain, UnitKind, World,
+};
 
 use crate::camera::IsoCamera;
+use crate::mesh::Rgb;
 
-pub const FACTION_COLORS: [&str; 8] = [
-    "#3b82f6", "#ef4444", "#22c55e", "#eab308", "#a855f7", "#06b6d4", "#f97316", "#ec4899",
+pub const FACTION_RGB: [Rgb; 8] = [
+    Rgb::new(59, 130, 246),
+    Rgb::new(239, 68, 68),
+    Rgb::new(34, 197, 94),
+    Rgb::new(234, 179, 8),
+    Rgb::new(168, 85, 247),
+    Rgb::new(6, 182, 212),
+    Rgb::new(249, 115, 22),
+    Rgb::new(236, 72, 153),
 ];
 
-pub fn faction_color(id: FactionId) -> &'static str {
-    FACTION_COLORS[usize::from(id.0) % FACTION_COLORS.len()]
+pub fn faction_rgb(id: FactionId) -> Rgb {
+    FACTION_RGB[usize::from(id.0) % FACTION_RGB.len()]
+}
+
+pub fn faction_color(id: FactionId) -> String {
+    faction_rgb(id).to_css()
 }
 
 pub fn terrain_color(terrain: Terrain) -> &'static str {
@@ -34,6 +48,8 @@ pub struct DrawableBuilding {
     pub id: EntityId,
     pub kind: BuildingKind,
     pub owner: FactionId,
+    pub tile_x: f32,
+    pub tile_y: f32,
     pub sx: f32,
     pub sy: f32,
     pub hp_ratio: f32,
@@ -44,6 +60,8 @@ pub struct DrawableUnit {
     pub id: EntityId,
     pub kind: UnitKind,
     pub owner: FactionId,
+    pub tile_x: f32,
+    pub tile_y: f32,
     pub sx: f32,
     pub sy: f32,
     pub hp_ratio: f32,
@@ -52,6 +70,8 @@ pub struct DrawableUnit {
 
 pub struct DrawableNode {
     pub kind: ResourceKind,
+    pub tile_x: f32,
+    pub tile_y: f32,
     pub sx: f32,
     pub sy: f32,
 }
@@ -64,6 +84,7 @@ pub struct FrameScene {
 
 impl FrameScene {
     pub fn build(world: &World, cam: &IsoCamera, selected: &[EntityId]) -> Self {
+        let scale = FIXED_SCALE as f32;
         let mut nodes: Vec<DrawableNode> = world
             .nodes
             .values()
@@ -71,6 +92,8 @@ impl FrameScene {
                 let (sx, sy) = cam.world_to_screen(n.pos);
                 DrawableNode {
                     kind: n.kind,
+                    tile_x: n.pos.x as f32 / scale,
+                    tile_y: n.pos.y as f32 / scale,
                     sx,
                     sy,
                 }
@@ -82,11 +105,14 @@ impl FrameScene {
             .buildings
             .values()
             .map(|b| {
-                let (sx, sy) = cam.world_to_screen(b.center());
+                let center = b.center();
+                let (sx, sy) = cam.world_to_screen(center);
                 DrawableBuilding {
                     id: b.id,
                     kind: b.kind,
                     owner: b.owner,
+                    tile_x: center.x as f32 / scale,
+                    tile_y: center.y as f32 / scale,
                     sx,
                     sy,
                     hp_ratio: (b.hp as f32 / b.kind.spec().max_hp as f32).clamp(0.0, 1.0),
@@ -105,6 +131,8 @@ impl FrameScene {
                     id: u.id,
                     kind: u.kind,
                     owner: u.owner,
+                    tile_x: u.pos.x as f32 / scale,
+                    tile_y: u.pos.y as f32 / scale,
                     sx,
                     sy,
                     hp_ratio: (u.hp as f32 / u.kind.spec().max_hp as f32).clamp(0.0, 1.0),

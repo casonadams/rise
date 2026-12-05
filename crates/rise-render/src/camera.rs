@@ -70,6 +70,18 @@ impl IsoCamera {
     pub fn tile_half_size(&self) -> (f32, f32) {
         (BASE_TILE_W * 0.5 * self.zoom, BASE_TILE_H * 0.5 * self.zoom)
     }
+
+    pub fn project_3d(
+        &self,
+        tile_x: f32,
+        tile_y: f32,
+        local_x: f32,
+        local_y: f32,
+        local_z: f32,
+    ) -> (f32, f32) {
+        let (sx, sy) = self.tile_to_screen(tile_x + local_x, tile_y + local_z);
+        (sx, sy - local_y * BASE_TILE_H * 1.15 * self.zoom)
+    }
 }
 
 #[cfg(test)]

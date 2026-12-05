@@ -5,11 +5,16 @@ use wasm_bindgen::JsCast;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
 use crate::camera::IsoCamera;
-use crate::scene::{FrameScene, faction_color, resource_color, terrain_color};
+use crate::mesh::{Mesh, Rgb, Vec3};
+use crate::primitives::{MeshKey, MeshLibrary};
+use crate::scene::{FrameScene, faction_color, faction_rgb, terrain_color};
+
+const SUN_DIR: Vec3 = Vec3::new(0.45, 0.85, 0.25);
 
 pub struct Canvas2dRenderer {
     canvas: HtmlCanvasElement,
     ctx: CanvasRenderingContext2d,
+    meshes: MeshLibrary,
 }
 
 impl Canvas2dRenderer {
@@ -24,7 +29,11 @@ impl Canvas2dRenderer {
             .ok()??
             .dyn_into::<CanvasRenderingContext2d>()
             .ok()?;
-        Some(Self { canvas, ctx })
+        Some(Self {
+            canvas,
+            ctx,
+            meshes: MeshLibrary::default(),
+        })
     }
 
     pub fn sync_size(&self, cam: &mut IsoCamera) {
@@ -41,32 +50,34 @@ impl Canvas2dRenderer {
 
     pub fn render(&self, world: &World, cam: &IsoCamera, selected: &[EntityId]) {
         let ctx = &self.ctx;
-        let w = f64::from(cam.viewport_w);
-        let h = f64::from(cam.viewport_h);
-
         ctx.set_fill_style_str("#142433");
-        ctx.fill_rect(0.0, 0.0, w, h);
+        ctx.fill_rect(
+            0.0,
+            0.0,
+            f64::from(cam.viewport_w),
+            f64::from(cam.viewport_h),
+        );
 
         self.draw_tiles(world, cam);
 
         let scene = FrameScene::build(world, cam, selected);
-        self.draw_nodes(&scene, cam.zoom);
-        self.draw_buildings(&scene, cam.zoom);
-        self.draw_units(&scene, cam.zoom);
+        self.draw_nodes(&scene, cam);
+        self.draw_buildings(&scene, cam);
+        self.draw_units(&scene, cam);
     }
 
     fn draw_tiles(&self, world: &World, cam: &IsoCamera) {
         let ctx = &self.ctx;
         let (hw, hh) = cam.tile_half_size();
-        let margin = f64::from(hw * 2.0);
+        let margin = hw * 2.0;
 
         for y in 0..world.map.height {
             for x in 0..world.map.width {
                 let (sx, sy) = cam.tile_to_screen(x as f32 + 0.5, y as f32 + 0.5);
-                if sx < -margin as f32
-                    || sx > cam.viewport_w + margin as f32
-                    || sy < -margin as f32
-                    || sy > cam.viewport_h + margin as f32
+                if sx < -margin
+                    || sx > cam.viewport_w + margin
+                    || sy < -margin
+                    || sy > cam.viewport_h + margin
                 {
                     continue;
                 }
@@ -80,72 +91,145 @@ impl Canvas2dRenderer {
                 ctx.set_fill_style_str(terrain_color(terrain));
                 ctx.fill();
 
-                if let Some(owner) = world.map.owner_at(x, y) {
-                    let is_edge = [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)]
-                        .into_iter()
-                        .any(|(nx, ny)| world.map.owner_at(nx, ny) != Some(owner));
-                    if is_edge {
-                        ctx.set_stroke_style_str(faction_color(owner));
-                        ctx.set_line_width(f64::from((2.0 * cam.zoom).max(1.0)));
-                        ctx.stroke();
-                    }
+                if let Some(owner) = world.map.owner_at(x, y)
+                    && is_border_edge(world, x, y, owner)
+                {
+                    ctx.set_stroke_style_str(&faction_color(owner));
+                    ctx.set_line_width(f64::from((2.0 * cam.zoom).max(1.0)));
+                    ctx.stroke();
                 }
             }
         }
     }
 
-    fn draw_nodes(&self, scene: &FrameScene, zoom: f32) {
-        let ctx = &self.ctx;
-        let r = f64::from(6.0 * zoom);
+    fn draw_nodes(&self, scene: &FrameScene, cam: &IsoCamera) {
         for node in &scene.nodes {
-            ctx.begin_path();
-            let _ = ctx.arc(f64::from(node.sx), f64::from(node.sy), r, 0.0, TAU);
-            ctx.set_fill_style_str(resource_color(node.kind));
-            ctx.fill();
+            if let Some(mesh) = self.meshes.get(MeshKey::Resource(node.kind)) {
+                self.draw_mesh(mesh, node.tile_x, node.tile_y, None, cam);
+            }
         }
     }
 
-    fn draw_buildings(&self, scene: &FrameScene, zoom: f32) {
-        let ctx = &self.ctx;
+    fn draw_buildings(&self, scene: &FrameScene, cam: &IsoCamera) {
         for b in &scene.buildings {
-            let size = match b.kind {
-                BuildingKind::City => 24.0 * zoom,
-                _ => 15.0 * zoom,
-            };
-            let x = f64::from(b.sx - size * 0.5);
-            let y = f64::from(b.sy - size * 0.8);
-            ctx.set_fill_style_str(faction_color(b.owner));
-            ctx.fill_rect(x, y, f64::from(size), f64::from(size * 0.9));
-            ctx.set_stroke_style_str(if b.selected { "#ffffff" } else { "#111827" });
-            ctx.set_line_width(if b.selected { 2.5 } else { 1.2 });
-            ctx.stroke_rect(x, y, f64::from(size), f64::from(size * 0.9));
-            draw_hp_bar(ctx, b.sx, b.sy - size, size, b.hp_ratio);
+            if b.selected {
+                let r = if b.kind == BuildingKind::City {
+                    22.0
+                } else {
+                    15.0
+                } * cam.zoom;
+                self.draw_selection_ring(b.sx, b.sy, r);
+            }
+            if let Some(mesh) = self.meshes.get(MeshKey::Building(b.kind)) {
+                let tint = faction_rgb(b.owner);
+                self.draw_mesh(mesh, b.tile_x, b.tile_y, Some(tint), cam);
+            }
+            let bar_w = if b.kind == BuildingKind::City {
+                32.0
+            } else {
+                22.0
+            } * cam.zoom;
+            draw_hp_bar(&self.ctx, b.sx, b.sy - 32.0 * cam.zoom, bar_w, b.hp_ratio);
         }
     }
 
-    fn draw_units(&self, scene: &FrameScene, zoom: f32) {
-        let ctx = &self.ctx;
-        let r = f64::from(6.5 * zoom);
+    fn draw_units(&self, scene: &FrameScene, cam: &IsoCamera) {
         for u in &scene.units {
             if u.selected {
-                ctx.begin_path();
-                let _ = ctx.arc(f64::from(u.sx), f64::from(u.sy), r + 3.0, 0.0, TAU);
-                ctx.set_stroke_style_str("#ffffff");
-                ctx.set_line_width(1.8);
-                ctx.stroke();
+                self.draw_selection_ring(u.sx, u.sy, 9.0 * cam.zoom);
             }
-            ctx.begin_path();
-            let _ = ctx.arc(f64::from(u.sx), f64::from(u.sy), r, 0.0, TAU);
-            ctx.set_fill_style_str(faction_color(u.owner));
-            ctx.fill();
-            ctx.set_stroke_style_str("#0f172a");
-            ctx.set_line_width(1.2);
-            ctx.stroke();
+            if let Some(mesh) = self.meshes.get(MeshKey::Unit(u.kind)) {
+                let tint = faction_rgb(u.owner);
+                self.draw_mesh(mesh, u.tile_x, u.tile_y, Some(tint), cam);
+            }
             if u.hp_ratio < 0.99 {
-                draw_hp_bar(ctx, u.sx, u.sy - 11.0 * zoom, 16.0 * zoom, u.hp_ratio);
+                draw_hp_bar(
+                    &self.ctx,
+                    u.sx,
+                    u.sy - 20.0 * cam.zoom,
+                    16.0 * cam.zoom,
+                    u.hp_ratio,
+                );
             }
         }
     }
+
+    fn draw_selection_ring(&self, sx: f32, sy: f32, radius: f32) {
+        let ctx = &self.ctx;
+        ctx.begin_path();
+        let _ = ctx.ellipse(
+            f64::from(sx),
+            f64::from(sy),
+            f64::from(radius),
+            f64::from(radius * 0.5),
+            0.0,
+            0.0,
+            TAU,
+        );
+        ctx.set_stroke_style_str("#ffffff");
+        ctx.set_line_width(1.8);
+        ctx.stroke();
+    }
+
+    fn draw_mesh(
+        &self,
+        mesh: &Mesh,
+        tile_x: f32,
+        tile_y: f32,
+        team_tint: Option<Rgb>,
+        cam: &IsoCamera,
+    ) {
+        let mut tris: Vec<(f32, [(f32, f32); 3], Rgb)> = mesh
+            .triangles
+            .iter()
+            .map(|tri| {
+                let p0 = cam.project_3d(
+                    tile_x,
+                    tile_y,
+                    tri.verts[0].x,
+                    tri.verts[0].y,
+                    tri.verts[0].z,
+                );
+                let p1 = cam.project_3d(
+                    tile_x,
+                    tile_y,
+                    tri.verts[1].x,
+                    tri.verts[1].y,
+                    tri.verts[1].z,
+                );
+                let p2 = cam.project_3d(
+                    tile_x,
+                    tile_y,
+                    tri.verts[2].x,
+                    tri.verts[2].y,
+                    tri.verts[2].z,
+                );
+                let depth = (tri.verts[0].x + tri.verts[1].x + tri.verts[2].x)
+                    + (tri.verts[0].z + tri.verts[1].z + tri.verts[2].z)
+                    + (tri.verts[0].y + tri.verts[1].y + tri.verts[2].y) * 0.5;
+                let base = tri.paint.resolve(team_tint);
+                (depth, [p0, p1, p2], base.shaded(tri.normal, SUN_DIR))
+            })
+            .collect();
+        tris.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+        let ctx = &self.ctx;
+        for (_, pts, color) in tris {
+            ctx.begin_path();
+            ctx.move_to(f64::from(pts[0].0), f64::from(pts[0].1));
+            ctx.line_to(f64::from(pts[1].0), f64::from(pts[1].1));
+            ctx.line_to(f64::from(pts[2].0), f64::from(pts[2].1));
+            ctx.close_path();
+            ctx.set_fill_style_str(&color.to_css());
+            ctx.fill();
+        }
+    }
+}
+
+fn is_border_edge(world: &World, x: i32, y: i32, owner: rise_core::FactionId) -> bool {
+    [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)]
+        .into_iter()
+        .any(|(nx, ny)| world.map.owner_at(nx, ny) != Some(owner))
 }
 
 fn draw_hp_bar(ctx: &CanvasRenderingContext2d, cx: f32, y: f32, width: f32, ratio: f32) {
