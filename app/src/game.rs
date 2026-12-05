@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use async_channel::{Receiver, Sender};
 use nsh_core::prelude::*;
-use rise_core::{BuildingKind, Command, TICKS_PER_SECOND, TechTrack, UnitKind};
+use rise_core::{BuildingKind, Command, Nation, TICKS_PER_SECOND, TechTrack, UnitKind};
 use rise_net::{RoomCode, SeatInfo};
 use rise_render::SelectRect;
 
@@ -20,7 +20,7 @@ pub(crate) enum Screen {
 
 #[derive(Clone, Debug)]
 pub(crate) enum Action {
-    StartSolo { name: String },
+    StartSolo { name: String, nation: Nation },
     HostOnline { name: String },
     JoinOnline { name: String, code: RoomCode },
     AddAi,
@@ -176,7 +176,7 @@ fn apply_net_updates(ctrl: Controller, rt: &Rc<RefCell<Runtime>>, updates: Vec<N
 
 async fn handle_action(ctrl: Controller, rt: &Rc<RefCell<Runtime>>, action: Action) {
     match action {
-        Action::StartSolo { name } => start_solo(ctrl, rt, &name),
+        Action::StartSolo { name, nation } => start_solo(ctrl, rt, &name, nation),
         Action::HostOnline { name } => start_host_lobby(ctrl, rt, name).await,
         Action::JoinOnline { name, code } => start_guest_lobby(ctrl, rt, name, code).await,
         Action::AddAi => {
@@ -210,9 +210,9 @@ async fn handle_action(ctrl: Controller, rt: &Rc<RefCell<Runtime>>, action: Acti
     }
 }
 
-fn start_solo(ctrl: Controller, rt: &Rc<RefCell<Runtime>>, name: &str) {
+fn start_solo(ctrl: Controller, rt: &Rc<RefCell<Runtime>>, name: &str, nation: Nation) {
     let seed = crate::identity::random_u64().unwrap_or(42);
-    let m = MatchState::solo(seed, name);
+    let m = MatchState::solo(seed, name, nation);
     ctrl.hud.set(m.hud());
     ctrl.room_code.set(None);
     ctrl.is_host.set(false);

@@ -1,13 +1,15 @@
 use nsh_base::input;
 use nsh_core::prelude::*;
+use rise_core::Nation;
 use rise_net::RoomCode;
 
 use crate::game::{Action, Controller};
 use crate::identity::{save_name, saved_name};
-use crate::ui::style::{BG_PANEL, TEXT_GOLD, TEXT_MAIN, TEXT_MUTED, button};
+use crate::ui::style::{BG_PANEL, BG_SECONDARY, TEXT_GOLD, TEXT_MAIN, TEXT_MUTED, button};
 
 pub(crate) fn screen(ctrl: Controller) -> impl IntoElement {
     let name = signal(saved_name());
+    let nation = signal(Nation::Rome);
     let code_input = signal(String::new());
     let error = signal(Option::<String>::None);
 
@@ -30,7 +32,8 @@ pub(crate) fn screen(ctrl: Controller) -> impl IntoElement {
                     .text_color(rgb(TEXT_MUTED)),
             )
             .child(empire_name_field(name))
-            .child(play_buttons(ctrl, name))
+            .child(nation_picker(nation))
+            .child(play_buttons(ctrl, name, nation))
             .child(join_room_row(ctrl, name, code_input, error))
             .child(
                 text(move || {
@@ -60,13 +63,57 @@ fn empire_name_field(name: Signal<String>) -> impl IntoElement {
         )
 }
 
-fn play_buttons(ctrl: Controller, name: Signal<String>) -> impl IntoElement {
+fn nation_picker(nation: Signal<Nation>) -> impl IntoElement {
+    view()
+        .gap_1()
+        .child(text("Nation").text_xs().text_color(rgb(TEXT_MUTED)))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .px_3()
+                .py_2()
+                .rounded_md()
+                .bg(rgb(BG_SECONDARY))
+                .active(|s| s.opacity(0.8))
+                .on_press(move || nation.set(nation.get().next()))
+                .child(
+                    view()
+                        .gap_1()
+                        .child(
+                            text(move || {
+                                let spec = nation.get().spec();
+                                format!("{} - {}", spec.name, spec.power_name)
+                            })
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(TEXT_GOLD)),
+                        )
+                        .child(
+                            text(move || nation.get().spec().summary)
+                                .text_xs()
+                                .text_color(rgb(TEXT_MUTED)),
+                        ),
+                )
+                .child(text("Next >").text_xs().text_color(rgb(TEXT_MAIN))),
+        )
+}
+
+fn play_buttons(
+    ctrl: Controller,
+    name: Signal<String>,
+    nation: Signal<Nation>,
+) -> impl IntoElement {
     view()
         .flex_row()
         .gap_2()
         .child(button("Play Solo Skirmish", true, move || {
             let player = non_empty_name(&name.get());
-            ctrl.dispatch(Action::StartSolo { name: player });
+            ctrl.dispatch(Action::StartSolo {
+                name: player,
+                nation: nation.get(),
+            });
         }))
         .child(button("Host Online (iroh)", false, move || {
             let player = non_empty_name(&name.get());

@@ -1,8 +1,8 @@
 use std::collections::VecDeque;
 
 use rise_core::{
-    Age, BuildingKind, Command, EntityId, FIXED_SCALE, FactionId, Resources, TechLevels, UnitKind,
-    World, ai,
+    Age, BuildingKind, Command, EntityId, FIXED_SCALE, FactionId, Nation, Resources, TechLevels,
+    UnitKind, World, ai,
 };
 use rise_net::{SeatInfo, SeatKind, TICKS_PER_TURN, TurnBatch, build_world_from_seats};
 use rise_render::{IsoCamera, SelectRect};
@@ -63,6 +63,19 @@ impl MatchState {
             .filter(|s| matches!(s.kind, SeatKind::Ai))
             .map(|s| s.faction)
             .collect();
+        Self::from_world(world, local_faction, ai_factions)
+    }
+
+    pub(crate) fn solo(seed: u64, player_name: &str, nation: Nation) -> Self {
+        let rival_nation = nation.next();
+        let world = World::new_skirmish_with_nations(
+            seed,
+            &[(player_name, nation), ("Rival Empire", rival_nation)],
+        );
+        Self::from_world(world, FactionId(0), vec![FactionId(1)])
+    }
+
+    fn from_world(world: World, local_faction: FactionId, ai_factions: Vec<FactionId>) -> Self {
         let mut camera = IsoCamera::new(1280.0, 720.0);
         if let Some(city) = world
             .buildings
@@ -85,25 +98,6 @@ impl MatchState {
             hover_tile: None,
             select_rect: None,
         }
-    }
-
-    pub(crate) fn solo(seed: u64, player_name: &str) -> Self {
-        let seats = vec![
-            SeatInfo {
-                faction: FactionId(0),
-                name: player_name.to_owned(),
-                kind: SeatKind::Human {
-                    player: rise_net::PlayerId([0; 32]),
-                    connected: true,
-                },
-            },
-            SeatInfo {
-                faction: FactionId(1),
-                name: "Rival Empire".into(),
-                kind: SeatKind::Ai,
-            },
-        ];
-        Self::from_seats(seed, &seats, FactionId(0))
     }
 
     pub(crate) fn hud(&self) -> HudState {

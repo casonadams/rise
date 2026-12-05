@@ -1,6 +1,7 @@
 pub mod ai;
 pub mod fixed;
 pub mod map;
+pub mod nation;
 pub mod rng;
 pub mod sim;
 pub mod tech;
@@ -9,6 +10,7 @@ pub mod vision;
 
 pub use fixed::{FIXED_SCALE, Vec2};
 pub use map::{Map, ResourceNode, Terrain};
+pub use nation::{Nation, NationSpec};
 pub use rng::Rng;
 pub use sim::{Building, Faction, TrainOrder, World};
 pub use tech::{MAX_TECH_LEVEL, TechLevels, TechTrack};

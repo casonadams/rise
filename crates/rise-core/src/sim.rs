@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::fixed::{FIXED_SCALE, Vec2};
 use crate::map::{Map, ResourceNode, Terrain};
+use crate::nation::Nation;
 use crate::rng::Rng;
 use crate::tech::{TechLevels, TechTrack};
 use crate::types::{
@@ -23,6 +24,7 @@ const ECONOMY_INTERVAL: u64 = TICKS_PER_SECOND as u64;
 pub struct Faction {
     pub id: FactionId,
     pub name: String,
+    pub nation: Nation,
     pub age: Age,
     pub resources: Resources,
     pub tech: TechLevels,
@@ -78,6 +80,15 @@ pub struct World {
 
 impl World {
     pub fn new_skirmish(seed: u64, faction_names: &[&str]) -> Self {
+        let entrants: Vec<(&str, Nation)> = faction_names
+            .iter()
+            .enumerate()
+            .map(|(i, &name)| (name, Nation::by_index(i)))
+            .collect();
+        Self::new_skirmish_with_nations(seed, &entrants)
+    }
+
+    pub fn new_skirmish_with_nations(seed: u64, entrants: &[(&str, Nation)]) -> Self {
         let mut rng = Rng::from_seed(seed);
         let mut next_id = 1u32;
         let (map, generated_nodes) =
@@ -96,14 +107,15 @@ impl World {
             next_id,
         };
 
-        let starts = starting_positions(DEFAULT_MAP_SIZE, faction_names.len());
-        for (index, (&name, &start)) in faction_names.iter().zip(&starts).enumerate() {
+        let starts = starting_positions(DEFAULT_MAP_SIZE, entrants.len());
+        for (index, (&(name, nation), &start)) in entrants.iter().zip(&starts).enumerate() {
             let faction_id = FactionId(index as u8);
             world.factions.insert(
                 faction_id,
                 Faction {
                     id: faction_id,
                     name: name.to_owned(),
+                    nation,
                     age: Age::Ancient,
                     resources: Resources::starting(),
                     tech: TechLevels::default(),
@@ -114,7 +126,7 @@ impl World {
                 faction_id,
                 VisionGrid::new(world.map.width, world.map.height),
             );
-            world.spawn_starting_base(faction_id, start);
+            world.spawn_starting_base(faction_id, start, nation);
         }
         world.recompute_borders();
         world.recompute_vision();
@@ -127,7 +139,7 @@ impl World {
         id
     }
 
-    fn spawn_starting_base(&mut self, owner: FactionId, city_tile: (i32, i32)) {
+    fn spawn_starting_base(&mut self, owner: FactionId, city_tile: (i32, i32), nation: Nation) {
         for dy in -3..=3 {
             for dx in -3..=3 {
                 if let Some(idx) = self.map.index(city_tile.0 + dx, city_tile.1 + dy) {
@@ -146,6 +158,13 @@ impl World {
             UnitKind::Citizen,
             Vec2::from_tile(city_tile.0 + 2, city_tile.1 - 1),
         );
+        for extra in 0..i32::from(nation.spec().extra_citizens) {
+            self.spawn_unit(
+                owner,
+                UnitKind::Citizen,
+                Vec2::from_tile(city_tile.0 + 2, city_tile.1 + 2 + extra),
+            );
+        }
         self.spawn_unit(
             owner,
             UnitKind::Hoplite,
@@ -357,12 +376,15 @@ impl World {
         }
         if let Some(faction) = self.factions.get_mut(&actor)
             && faction.resources.spend(spec.cost)
-            && let Some(building) = self.buildings.get_mut(&building_id)
         {
-            building.queue.push_back(TrainOrder {
-                kind,
-                ticks_left: spec.train_ticks,
-            });
+            let ticks = ((i32::from(spec.train_ticks) * faction.nation.spec().train_time_pct) / 100)
+                .max(10) as u16;
+            if let Some(building) = self.buildings.get_mut(&building_id) {
+                building.queue.push_back(TrainOrder {
+                    kind,
+                    ticks_left: ticks,
+                });
+            }
         }
     }
 
@@ -412,9 +434,10 @@ impl World {
         let Some(faction) = self.factions.get_mut(&actor) else {
             return;
         };
-        let Some(cost) = faction.tech.next_cost(track) else {
+        let Some(raw_cost) = faction.tech.next_cost(track) else {
             return;
         };
+        let cost = faction.nation.scale_research_cost(raw_cost);
         if faction.resources.spend(cost) && faction.tech.increment(track) {
             if track == TechTrack::Civic {
                 self.recompute_borders();
@@ -429,7 +452,9 @@ impl World {
             return;
         };
         if let (Some(next_age), Some(raw_cost)) = (faction.age.next(), faction.age.advance_cost()) {
-            let cost = faction.tech.discount(raw_cost);
+            let cost = faction
+                .nation
+                .scale_research_cost(faction.tech.discount(raw_cost));
             if faction.resources.spend(cost) {
                 faction.age = next_age;
             }
@@ -452,8 +477,9 @@ impl World {
             .collect();
         for (owner, kind, amount) in yields {
             if let Some(faction) = self.factions.get_mut(&owner) {
-                let scaled = (amount * faction.tech.economy_percent()) / 100;
-                faction.resources.add_kind(kind, scaled);
+                let tech_scaled = (amount * faction.tech.economy_percent()) / 100;
+                let nation_scaled = (tech_scaled * faction.nation.resource_yield_pct(kind)) / 100;
+                faction.resources.add_kind(kind, nation_scaled.max(1));
             }
         }
     }
@@ -557,19 +583,38 @@ impl World {
             return;
         }
         if cooldown == 0 {
-            let pct = self
-                .factions
-                .get(&unit.owner)
-                .map_or(100, |f| f.tech.attack_percent());
-            let damage = (spec.attack * pct) / 100;
-            if let Some(target_unit) = self.units.get_mut(&target_id) {
-                target_unit.hp -= damage;
-            } else if let Some(target_building) = self.buildings.get_mut(&target_id) {
-                target_building.hp -= damage;
-            }
+            let (tech_pct, nation_pct) = self.factions.get(&unit.owner).map_or((100, 100), |f| {
+                (f.tech.attack_percent(), f.nation.spec().attack_pct)
+            });
+            let damage = (spec.attack * tech_pct * nation_pct) / 10_000;
+            self.apply_attack_damage(unit.owner, target_id, damage.max(1));
             if let Some(u) = self.units.get_mut(&id) {
                 u.cooldown = spec.cooldown_ticks;
             }
+        }
+    }
+
+    fn apply_attack_damage(&mut self, attacker: FactionId, target_id: EntityId, damage: i32) {
+        if let Some(target_unit) = self.units.get_mut(&target_id) {
+            target_unit.hp -= damage;
+            return;
+        }
+        let captured_city = if let Some(target_building) = self.buildings.get_mut(&target_id) {
+            target_building.hp -= damage;
+            if target_building.kind == BuildingKind::City && target_building.hp <= 0 {
+                target_building.owner = attacker;
+                target_building.hp = (BuildingKind::City.spec().max_hp / 4).max(1);
+                target_building.queue.clear();
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if captured_city {
+            self.recompute_borders();
+            self.recompute_vision();
         }
     }
 
@@ -628,7 +673,7 @@ impl World {
                 let bonus = self
                     .factions
                     .get(&b.owner)
-                    .map_or(0, |f| f.tech.border_bonus());
+                    .map_or(0, |f| f.tech.border_bonus() + f.nation.spec().border_bonus);
                 (b.owner, b.tile, b.kind.spec().border_radius + bonus)
             })
             .collect();
@@ -880,5 +925,50 @@ mod tests {
             .count();
         assert_eq!(world.factions[&FactionId(0)].tech.civic, 1);
         assert!(tiles_after > tiles_before);
+    }
+
+    #[test]
+    fn reducing_enemy_city_to_zero_hp_captures_it_and_wins_match() {
+        let mut world = World::new_skirmish(23, &["Rome", "Egypt"]);
+        let enemy_city = world
+            .buildings
+            .values()
+            .find(|b| b.owner == FactionId(1) && b.kind == BuildingKind::City)
+            .unwrap()
+            .id;
+        let city_pos = world.buildings[&enemy_city].center();
+        world.buildings.get_mut(&enemy_city).unwrap().hp = 10;
+
+        let attacker = world.spawn_unit(FactionId(0), UnitKind::Hoplite, city_pos);
+        world.step(&[(
+            FactionId(0),
+            Command::Attack {
+                units: vec![attacker],
+                target: enemy_city,
+            },
+        )]);
+
+        assert_eq!(world.buildings[&enemy_city].owner, FactionId(0));
+        assert!(world.buildings[&enemy_city].hp > 0);
+        assert_eq!(world.winner, Some(FactionId(0)));
+    }
+
+    #[test]
+    fn chinese_start_with_an_extra_citizen() {
+        let world = World::new_skirmish_with_nations(
+            31,
+            &[("Player", Nation::China), ("Rival", Nation::Rome)],
+        );
+        let chinese_citizens = world
+            .units
+            .values()
+            .filter(|u| u.owner == FactionId(0) && u.kind == UnitKind::Citizen)
+            .count();
+        let roman_citizens = world
+            .units
+            .values()
+            .filter(|u| u.owner == FactionId(1) && u.kind == UnitKind::Citizen)
+            .count();
+        assert_eq!(chinese_citizens, roman_citizens + 1);
     }
 }
