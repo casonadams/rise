@@ -4,45 +4,17 @@ use std::time::Duration;
 
 use async_channel::{Receiver, Sender};
 use nsh_core::prelude::*;
-use rise_core::{
-    Age, BuildingKind, Command, EntityId, FIXED_SCALE, FactionId, Resources, Rng, TICKS_PER_SECOND,
-    UnitKind, World, ai,
-};
-use rise_net::RoomCode;
-use rise_net::transport::{PkarrDirectory, claim_code, join_room, keep_published, quic_config};
-use rise_render::IsoCamera;
+use rise_core::{BuildingKind, Command, TICKS_PER_SECOND, UnitKind};
+use rise_net::{RoomCode, SeatInfo};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+use crate::match_state::{HudState, MatchState};
+use crate::net_session::{NetUpdate, SessionMode, bind_guest, bind_host};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Screen {
     Home,
+    Lobby,
     Playing,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct HudState {
-    pub(crate) resources: Resources,
-    pub(crate) age: Age,
-    pub(crate) pop_used: u16,
-    pub(crate) pop_cap: u16,
-    pub(crate) tick: u64,
-    pub(crate) selected_count: usize,
-    pub(crate) selected_label: String,
-    pub(crate) winner: Option<String>,
-}
-
-impl Default for HudState {
-    fn default() -> Self {
-        Self {
-            resources: Resources::starting(),
-            age: Age::Ancient,
-            pop_used: 0,
-            pop_cap: 0,
-            tick: 0,
-            selected_count: 0,
-            selected_label: "None".into(),
-            winner: None,
-        }
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -50,6 +22,8 @@ pub(crate) enum Action {
     StartSolo { name: String },
     HostOnline { name: String },
     JoinOnline { name: String, code: RoomCode },
+    AddAi,
+    StartLobbyMatch,
     Leave,
     Click { x: f32, y: f32, button: u8 },
     Pan { dx: f32, dy: f32 },
@@ -59,229 +33,12 @@ pub(crate) enum Action {
     AdvanceAge,
 }
 
-struct MatchState {
-    world: World,
-    local_faction: FactionId,
-    ai_factions: Vec<FactionId>,
-    camera: IsoCamera,
-    selected: Vec<EntityId>,
-    pending_commands: Vec<Command>,
-}
-
-impl MatchState {
-    fn new(seed: u64, player_name: &str) -> Self {
-        let world = World::new_skirmish(seed, &[player_name, "Rival Empire"]);
-        let mut camera = IsoCamera::new(1280.0, 720.0);
-        if let Some(city) = world
-            .buildings
-            .values()
-            .find(|b| b.owner == FactionId(0) && b.kind == BuildingKind::City)
-        {
-            camera.focus_tile(city.tile.0, city.tile.1);
-        }
-        Self {
-            world,
-            local_faction: FactionId(0),
-            ai_factions: vec![FactionId(1)],
-            camera,
-            selected: Vec::new(),
-            pending_commands: Vec::new(),
-        }
-    }
-
-    fn hud(&self) -> HudState {
-        let f = &self.world.factions[&self.local_faction];
-        let selected_label = self
-            .selected
-            .first()
-            .and_then(|id| {
-                self.world
-                    .units
-                    .get(id)
-                    .map(|u| u.kind.spec().label.to_owned())
-                    .or_else(|| {
-                        self.world
-                            .buildings
-                            .get(id)
-                            .map(|b| b.kind.spec().label.to_owned())
-                    })
-            })
-            .unwrap_or_else(|| "None".into());
-        let winner = self
-            .world
-            .winner
-            .and_then(|w| self.world.factions.get(&w).map(|f| f.name.clone()));
-
-        HudState {
-            resources: f.resources,
-            age: f.age,
-            pop_used: self.world.population_used(self.local_faction),
-            pop_cap: self.world.population_cap(self.local_faction),
-            tick: self.world.tick.0,
-            selected_count: self.selected.len(),
-            selected_label,
-            winner,
-        }
-    }
-
-    fn handle_click(&mut self, x: f32, y: f32, button: u8) {
-        let world_pos = self.camera.screen_to_world(x, y);
-        if button == 0 {
-            self.select_near(world_pos);
-        } else if button == 2 {
-            self.issue_context_order(world_pos);
-        }
-    }
-
-    fn select_near(&mut self, pos: rise_core::Vec2) {
-        let pick_radius = FIXED_SCALE + 400;
-        let hit_unit = self
-            .world
-            .units
-            .values()
-            .filter(|u| u.owner == self.local_faction && u.pos.distance(pos) <= pick_radius)
-            .min_by_key(|u| u.pos.distance_sq(pos))
-            .map(|u| u.id);
-
-        if let Some(id) = hit_unit {
-            self.selected = vec![id];
-            return;
-        }
-        let hit_building = self
-            .world
-            .buildings
-            .values()
-            .filter(|b| {
-                b.owner == self.local_faction && b.center().distance(pos) <= FIXED_SCALE * 2
-            })
-            .min_by_key(|b| b.center().distance_sq(pos))
-            .map(|b| b.id);
-
-        self.selected = hit_building.into_iter().collect();
-    }
-
-    fn issue_context_order(&mut self, pos: rise_core::Vec2) {
-        let units: Vec<EntityId> = self
-            .selected
-            .iter()
-            .copied()
-            .filter(|id| self.world.units.contains_key(id))
-            .collect();
-        if units.is_empty() {
-            return;
-        }
-        let pick_radius = FIXED_SCALE * 2;
-        if let Some(enemy_unit) = self
-            .world
-            .units
-            .values()
-            .filter(|u| u.owner != self.local_faction && u.pos.distance(pos) <= pick_radius)
-            .min_by_key(|u| u.pos.distance_sq(pos))
-        {
-            self.pending_commands.push(Command::Attack {
-                units,
-                target: enemy_unit.id,
-            });
-            return;
-        }
-        if let Some(enemy_building) = self
-            .world
-            .buildings
-            .values()
-            .filter(|b| b.owner != self.local_faction && b.center().distance(pos) <= pick_radius)
-            .min_by_key(|b| b.center().distance_sq(pos))
-        {
-            self.pending_commands.push(Command::Attack {
-                units,
-                target: enemy_building.id,
-            });
-            return;
-        }
-        if let Some(node) = self
-            .world
-            .nodes
-            .values()
-            .filter(|n| n.pos.distance(pos) <= pick_radius)
-            .min_by_key(|n| n.pos.distance_sq(pos))
-        {
-            self.pending_commands.push(Command::Gather {
-                units,
-                node: node.id,
-            });
-            return;
-        }
-        self.pending_commands
-            .push(Command::Move { units, target: pos });
-    }
-
-    fn queue_train(&mut self, kind: UnitKind) {
-        let producer = self
-            .world
-            .buildings
-            .values()
-            .find(|b| b.owner == self.local_faction && b.kind.can_train(kind))
-            .map(|b| b.id);
-        if let Some(building) = producer {
-            self.pending_commands
-                .push(Command::Train { building, kind });
-        }
-    }
-
-    fn quick_build(&mut self, kind: BuildingKind) {
-        let Some(city) = self
-            .world
-            .buildings
-            .values()
-            .find(|b| b.owner == self.local_faction && b.kind == BuildingKind::City)
-        else {
-            return;
-        };
-        let offsets = [
-            (3, 0),
-            (-3, 0),
-            (0, 3),
-            (0, -3),
-            (3, 3),
-            (-3, 3),
-            (3, -3),
-            (-3, -3),
-            (5, 0),
-            (0, 5),
-        ];
-        for (dx, dy) in offsets {
-            let tile = (city.tile.0 + dx, city.tile.1 + dy);
-            if self
-                .world
-                .can_place_building(self.local_faction, kind, tile)
-            {
-                self.pending_commands.push(Command::Build { kind, tile });
-                return;
-            }
-        }
-    }
-
-    fn tick(&mut self) {
-        let mut all_cmds: Vec<(FactionId, Command)> = self
-            .pending_commands
-            .drain(..)
-            .map(|c| (self.local_faction, c))
-            .collect();
-        for &ai_fid in &self.ai_factions {
-            for cmd in ai::decide_commands(&self.world, ai_fid) {
-                all_cmds.push((ai_fid, cmd));
-            }
-        }
-        self.world.step(&all_cmds);
-        self.selected.retain(|id| {
-            self.world.units.contains_key(id) || self.world.buildings.contains_key(id)
-        });
-    }
-}
-
 #[derive(Clone, Copy)]
 pub(crate) struct Controller {
     pub(crate) screen: Signal<Screen>,
     pub(crate) hud: Signal<HudState>,
+    pub(crate) seats: Signal<Vec<SeatInfo>>,
+    pub(crate) is_host: Signal<bool>,
     pub(crate) room_code: Signal<Option<RoomCode>>,
     pub(crate) notice: Signal<Option<String>>,
     tx: Stored<Sender<Action>>,
@@ -293,6 +50,8 @@ impl Controller {
         let ctrl = Self {
             screen: signal(Screen::Home),
             hud: signal(HudState::default()),
+            seats: signal(Vec::new()),
+            is_host: signal(false),
             room_code: signal(None),
             notice: signal(None),
             tx: stored(tx),
@@ -308,156 +67,222 @@ impl Controller {
     }
 }
 
+struct Runtime {
+    session: SessionMode,
+    match_state: Option<MatchState>,
+}
+
 async fn run_loop(ctrl: Controller, rx: Receiver<Action>) {
-    let state: Rc<RefCell<Option<MatchState>>> = Rc::new(RefCell::new(None));
+    let rt = Rc::new(RefCell::new(Runtime {
+        session: SessionMode::Solo,
+        match_state: None,
+    }));
     let tick_ms = 1000 / u64::from(TICKS_PER_SECOND);
     let mut step_counter = 0u64;
 
     loop {
         while let Ok(action) = rx.try_recv() {
-            handle_action(ctrl, &state, action).await;
+            handle_action(ctrl, &rt, action).await;
         }
-
-        if let Some(match_state) = state.borrow_mut().as_mut() {
-            match_state.tick();
-            render_web(match_state);
-            step_counter += 1;
-            if step_counter.is_multiple_of(4) {
-                ctrl.hud.set(match_state.hud());
-            }
-        }
-
+        poll_network(ctrl, &rt);
+        advance_simulation(ctrl, &rt, &mut step_counter);
         n0_future::time::sleep(Duration::from_millis(tick_ms)).await;
     }
 }
 
-async fn handle_action(ctrl: Controller, state: &Rc<RefCell<Option<MatchState>>>, action: Action) {
-    match action {
-        Action::StartSolo { name } => {
-            let seed = crate::identity::random_u64().unwrap_or(42);
-            start_match(ctrl, state, seed, &name, None, None);
+fn poll_network(ctrl: Controller, rt: &Rc<RefCell<Runtime>>) {
+    let updates = {
+        let mut guard = rt.borrow_mut();
+        let Runtime {
+            session,
+            match_state,
+        } = &mut *guard;
+        session.poll(match_state.as_ref())
+    };
+    apply_net_updates(ctrl, rt, updates);
+}
+
+fn advance_simulation(ctrl: Controller, rt: &Rc<RefCell<Runtime>>, step_counter: &mut u64) {
+    let mut updates = Vec::new();
+    {
+        let mut guard = rt.borrow_mut();
+        let Runtime {
+            session,
+            match_state,
+        } = &mut *guard;
+        let Some(m) = match_state.as_mut() else {
+            return;
+        };
+        if matches!(session, SessionMode::Solo) {
+            m.tick_solo();
+        } else {
+            if m.sub_tick == 0 && m.committed_turns.is_empty() {
+                let cmds: Vec<Command> = std::mem::take(&mut m.pending_commands);
+                let checksum = (m.next_submit_turn > 0 && m.next_submit_turn.is_multiple_of(5))
+                    .then(|| m.world.checksum());
+                let turn = m.next_submit_turn;
+                m.next_submit_turn += 1;
+                updates = session.submit_turn(turn, cmds, checksum, &m.world);
+            }
+            m.tick_lockstep();
         }
-        Action::HostOnline { name } => {
-            ctrl.notice.set(Some("Starting iroh room...".into()));
-            match host_iroh_room().await {
-                Ok(code) => {
-                    let seed = crate::identity::random_u64().unwrap_or(42);
-                    start_match(
-                        ctrl,
-                        state,
-                        seed,
-                        &name,
-                        Some(code),
-                        Some(format!("Room {code} live via iroh")),
-                    );
+        render_web(m);
+        *step_counter += 1;
+        if (*step_counter).is_multiple_of(4) {
+            ctrl.hud.set(m.hud());
+        }
+    }
+    apply_net_updates(ctrl, rt, updates);
+}
+
+fn apply_net_updates(ctrl: Controller, rt: &Rc<RefCell<Runtime>>, updates: Vec<NetUpdate>) {
+    for update in updates {
+        match update {
+            NetUpdate::LobbySeats(seats) => ctrl.seats.set(seats),
+            NetUpdate::MatchStarted {
+                seed,
+                seats,
+                local_faction,
+            } => {
+                let m = MatchState::from_seats(seed, &seats, local_faction);
+                ctrl.hud.set(m.hud());
+                ctrl.seats.set(seats);
+                rt.borrow_mut().match_state = Some(m);
+                ctrl.screen.set(Screen::Playing);
+            }
+            NetUpdate::TurnCommitted(batch) => {
+                if let Some(m) = rt.borrow_mut().match_state.as_mut() {
+                    m.committed_turns.push_back(batch);
                 }
-                Err(err) => ctrl.notice.set(Some(err)),
+            }
+            NetUpdate::Resync(world) => {
+                if let Some(m) = rt.borrow_mut().match_state.as_mut() {
+                    m.resync_world(*world);
+                }
+            }
+            NetUpdate::Notice(msg) => ctrl.notice.set(Some(msg)),
+            NetUpdate::Closed(reason) => {
+                reset_to_home(ctrl, rt, Some(reason));
             }
         }
-        Action::JoinOnline { name, code } => {
-            ctrl.notice.set(Some(format!("Joining {code} via iroh...")));
-            match join_iroh_room(code, name.clone()).await {
-                Ok(()) => start_match(
-                    ctrl,
-                    state,
-                    42,
-                    &name,
-                    Some(code),
-                    Some(format!("Connected to room {code}")),
-                ),
-                Err(err) => ctrl.notice.set(Some(err)),
+    }
+}
+
+async fn handle_action(ctrl: Controller, rt: &Rc<RefCell<Runtime>>, action: Action) {
+    match action {
+        Action::StartSolo { name } => start_solo(ctrl, rt, &name),
+        Action::HostOnline { name } => start_host_lobby(ctrl, rt, name).await,
+        Action::JoinOnline { name, code } => start_guest_lobby(ctrl, rt, name, code).await,
+        Action::AddAi => {
+            if let Some(seats) = rt.borrow_mut().session.add_ai() {
+                ctrl.seats.set(seats);
             }
         }
-        Action::Leave => {
-            *state.borrow_mut() = None;
-            ctrl.room_code.set(None);
-            ctrl.screen.set(Screen::Home);
+        Action::StartLobbyMatch => {
+            let seed = crate::identity::random_u64().unwrap_or(42);
+            let update = rt.borrow_mut().session.start_host_match(seed);
+            if let Some(u) = update {
+                apply_net_updates(ctrl, rt, vec![u]);
+            }
         }
-        Action::Click { .. }
+        Action::Leave => reset_to_home(ctrl, rt, None),
+        other @ (Action::Click { .. }
         | Action::Pan { .. }
         | Action::Zoom { .. }
         | Action::QueueTrain(_)
         | Action::QuickBuild(_)
-        | Action::AdvanceAge => {
-            if let Some(m) = state.borrow_mut().as_mut() {
-                apply_match_action(ctrl, m, &action);
+        | Action::AdvanceAge) => {
+            if let Some(m) = rt.borrow_mut().match_state.as_mut() {
+                apply_match_action(ctrl, m, &other);
             }
         }
     }
 }
 
-fn start_match(
-    ctrl: Controller,
-    state: &Rc<RefCell<Option<MatchState>>>,
-    seed: u64,
-    name: &str,
-    room_code: Option<RoomCode>,
-    notice: Option<String>,
-) {
-    let m = MatchState::new(seed, name);
+fn start_solo(ctrl: Controller, rt: &Rc<RefCell<Runtime>>, name: &str) {
+    let seed = crate::identity::random_u64().unwrap_or(42);
+    let m = MatchState::solo(seed, name);
     ctrl.hud.set(m.hud());
-    ctrl.room_code.set(room_code);
-    ctrl.notice.set(notice);
-    *state.borrow_mut() = Some(m);
+    ctrl.room_code.set(None);
+    ctrl.is_host.set(false);
+    ctrl.notice.set(None);
+    let mut guard = rt.borrow_mut();
+    guard.session = SessionMode::Solo;
+    guard.match_state = Some(m);
     ctrl.screen.set(Screen::Playing);
 }
 
+async fn start_host_lobby(ctrl: Controller, rt: &Rc<RefCell<Runtime>>, name: String) {
+    ctrl.notice.set(Some("Starting iroh room...".into()));
+    match bind_host(name).await {
+        Ok((code, session)) => {
+            ctrl.seats.set(session.seats());
+            ctrl.is_host.set(session.is_host());
+            ctrl.room_code.set(Some(code));
+            ctrl.notice.set(Some("Waiting for players...".into()));
+            let mut guard = rt.borrow_mut();
+            guard.session = session;
+            guard.match_state = None;
+            ctrl.screen.set(Screen::Lobby);
+        }
+        Err(err) => ctrl.notice.set(Some(err)),
+    }
+}
+
+async fn start_guest_lobby(
+    ctrl: Controller,
+    rt: &Rc<RefCell<Runtime>>,
+    name: String,
+    code: RoomCode,
+) {
+    ctrl.notice.set(Some(format!("Joining {code} via iroh...")));
+    match bind_guest(code, name).await {
+        Ok(session) => {
+            ctrl.seats.set(Vec::new());
+            ctrl.is_host.set(false);
+            ctrl.room_code.set(Some(code));
+            ctrl.notice.set(Some("Waiting for host to start...".into()));
+            let mut guard = rt.borrow_mut();
+            guard.session = session;
+            guard.match_state = None;
+            ctrl.screen.set(Screen::Lobby);
+        }
+        Err(err) => ctrl.notice.set(Some(err)),
+    }
+}
+
+fn reset_to_home(ctrl: Controller, rt: &Rc<RefCell<Runtime>>, notice: Option<String>) {
+    let mut guard = rt.borrow_mut();
+    guard.session = SessionMode::Solo;
+    guard.match_state = None;
+    ctrl.room_code.set(None);
+    ctrl.is_host.set(false);
+    ctrl.seats.set(Vec::new());
+    ctrl.notice.set(notice);
+    ctrl.screen.set(Screen::Home);
+}
+
 fn apply_match_action(ctrl: Controller, m: &mut MatchState, action: &Action) {
-    match action {
+    match *action {
         Action::Click { x, y, button } => {
-            m.handle_click(*x, *y, *button);
+            m.handle_click(x, y, button);
             ctrl.hud.set(m.hud());
         }
-        Action::Pan { dx, dy } => m.camera.pan_screen(*dx, *dy),
+        Action::Pan { dx, dy } => m.camera.pan_screen(dx, dy),
         Action::Zoom { delta } => {
-            let factor = if *delta < 0.0 { 1.1 } else { 0.9 };
+            let factor = if delta < 0.0 { 1.1 } else { 0.9 };
             m.camera.zoom_by(factor);
         }
-        Action::QueueTrain(kind) => m.queue_train(*kind),
-        Action::QuickBuild(kind) => m.quick_build(*kind),
+        Action::QueueTrain(kind) => m.queue_train(kind),
+        Action::QuickBuild(kind) => m.quick_build(kind),
         Action::AdvanceAge => m.pending_commands.push(Command::AdvanceAge),
         Action::StartSolo { .. }
         | Action::HostOnline { .. }
         | Action::JoinOnline { .. }
+        | Action::AddAi
+        | Action::StartLobbyMatch
         | Action::Leave => {}
     }
-}
-
-async fn host_iroh_room() -> Result<RoomCode, String> {
-    let secret = crate::identity::secret_key().map_err(|e| e.to_string())?;
-    let endpoint = iroh::Endpoint::builder(iroh::endpoint::presets::N0)
-        .secret_key(secret)
-        .alpns(vec![rise_net::transport::ALPN.to_vec()])
-        .transport_config(quic_config())
-        .bind()
-        .await
-        .map_err(|e| format!("iroh bind failed: {e}"))?;
-    let directory = PkarrDirectory::new(&endpoint).map_err(|e| e.to_string())?;
-    let mut rng = Rng::from_seed(crate::identity::random_u64().unwrap_or(1));
-    let code = claim_code(&directory, &mut rng, endpoint.id())
-        .await
-        .map_err(|e| e.to_string())?;
-    let host_id = endpoint.id();
-    n0_future::task::spawn(async move {
-        let _keep_endpoint = endpoint;
-        keep_published(&directory, code, host_id, |_| {}).await;
-    });
-    Ok(code)
-}
-
-async fn join_iroh_room(code: RoomCode, name: String) -> Result<(), String> {
-    let secret = crate::identity::secret_key().map_err(|e| e.to_string())?;
-    let endpoint = iroh::Endpoint::builder(iroh::endpoint::presets::N0)
-        .secret_key(secret)
-        .transport_config(quic_config())
-        .bind()
-        .await
-        .map_err(|e| format!("iroh bind failed: {e}"))?;
-    let directory = PkarrDirectory::new(&endpoint).map_err(|e| e.to_string())?;
-    let _link = join_room(&endpoint, &directory, code, name)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(())
 }
 
 #[cfg(target_arch = "wasm32")]

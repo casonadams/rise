@@ -1,5 +1,6 @@
 mod directory;
 mod frame;
+mod host;
 
 use std::fmt;
 use std::time::Duration;
@@ -10,6 +11,7 @@ use iroh::{Endpoint, EndpointId};
 
 pub use directory::{Directory, PkarrDirectory, RECORD_REFRESH, claim_code, keep_published};
 pub use frame::{read_frame, write_frame};
+pub use host::{HostEvent, HostTransport};
 
 use crate::code::RoomCode;
 use crate::protocol::{FrameError, PlayerId, ToGuest, ToHost, decode, encode};

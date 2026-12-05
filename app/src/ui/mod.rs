@@ -1,5 +1,6 @@
 mod home;
 mod hud;
+mod lobby;
 mod style;
 
 use nsh_core::prelude::*;
@@ -14,6 +15,7 @@ pub(crate) fn root(ctrl: Controller) -> impl IntoElement {
         .text_color(rgb(TEXT_MAIN))
         .child(dynamic(move || match ctrl.screen.get() {
             Screen::Home => home::screen(ctrl).into_element(),
+            Screen::Lobby => lobby::screen(ctrl).into_element(),
             Screen::Playing => hud::screen(ctrl).into_element(),
         }))
 }

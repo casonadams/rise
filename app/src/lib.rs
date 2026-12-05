@@ -2,6 +2,8 @@
 mod entropy;
 mod game;
 mod identity;
+mod match_state;
+mod net_session;
 mod ui;
 
 use nsh_core::prelude::*;
