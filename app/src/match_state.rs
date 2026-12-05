@@ -295,12 +295,29 @@ impl MatchState {
                 .push(Command::Attack { units, target });
             return;
         }
-        if let Some(node) = self
-            .world
-            .nodes
-            .values()
-            .filter(|n| n.pos.distance(pos) <= pick_radius)
-            .min_by_key(|n| n.pos.distance_sq(pos))
+        let has_citizen = units
+            .iter()
+            .any(|id| self.world.units[id].kind == UnitKind::Citizen);
+        if has_citizen
+            && let Some(building) = self.world.buildings.values().find(|b| {
+                b.owner == self.local_faction
+                    && b.kind.worker_resource().is_some()
+                    && b.center().to_tile() == pos.to_tile()
+            })
+        {
+            self.pending_commands.push(Command::Work {
+                units,
+                building: building.id,
+            });
+            return;
+        }
+        if has_citizen
+            && let Some(node) = self
+                .world
+                .nodes
+                .values()
+                .filter(|n| n.pos.distance(pos) <= pick_radius)
+                .min_by_key(|n| n.pos.distance_sq(pos))
         {
             self.pending_commands.push(Command::Gather {
                 units,

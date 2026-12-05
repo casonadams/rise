@@ -165,6 +165,7 @@ pub enum UnitKind {
     Cavalry,
     Siege,
     SupplyWagon,
+    Scout,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,7 +183,7 @@ pub struct UnitSpec {
     pub vision_radius: i32,
 }
 
-const UNIT_SPECS: [UnitSpec; 6] = [
+const UNIT_SPECS: [UnitSpec; 7] = [
     UnitSpec {
         label: "Citizen",
         cost: Resources::new(50, 0, 0, 0, 0, 0),
@@ -261,6 +262,19 @@ const UNIT_SPECS: [UnitSpec; 6] = [
         pop_cost: 1,
         vision_radius: 7,
     },
+    UnitSpec {
+        label: "Scout",
+        cost: Resources::new(0, 50, 0, 40, 0, 0),
+        max_hp: 50,
+        attack: 0,
+        building_damage_pct: 0,
+        range: 0,
+        speed_per_tick: 135,
+        cooldown_ticks: 0,
+        train_ticks: 240,
+        pop_cost: 1,
+        vision_radius: 4,
+    },
 ];
 
 impl UnitKind {
@@ -269,7 +283,7 @@ impl UnitKind {
     }
 
     pub const fn is_combatant(self) -> bool {
-        !matches!(self, Self::Citizen | Self::SupplyWagon)
+        !matches!(self, Self::Citizen | Self::SupplyWagon | Self::Scout)
     }
 
     pub const fn counter_percent(self, target: Self) -> i32 {
@@ -283,19 +297,21 @@ impl UnitKind {
                 | Self::Slinger
                 | Self::Cavalry
                 | Self::Siege
-                | Self::SupplyWagon,
+                | Self::SupplyWagon
+                | Self::Scout,
                 Self::Citizen
                 | Self::Hoplite
                 | Self::Slinger
                 | Self::Cavalry
                 | Self::Siege
-                | Self::SupplyWagon,
+                | Self::SupplyWagon
+                | Self::Scout,
             ) => 100,
         }
     }
 
     pub const fn era_label(self, age: Age) -> &'static str {
-        const ERA_LABELS: [[&str; 8]; 6] = [
+        const ERA_LABELS: [[&str; 8]; 7] = [
             [
                 "Citizen", "Citizen", "Citizen", "Citizen", "Citizen", "Citizen", "Citizen",
                 "Citizen",
@@ -350,6 +366,7 @@ impl UnitKind {
                 "Supply Truck",
                 "Supply Truck",
             ],
+            ["Scout"; 8],
         ];
         ERA_LABELS[self as usize][age as usize]
     }
@@ -397,7 +414,7 @@ const BUILDING_SPECS: [BuildingSpec; 7] = [
         border_radius: 0,
         pop_cap: 0,
         vision_radius: 5,
-        passive_yield: Some((ResourceKind::Food, 5)),
+        passive_yield: None,
     },
     BuildingSpec {
         label: "Woodcutter Camp",
@@ -407,7 +424,7 @@ const BUILDING_SPECS: [BuildingSpec; 7] = [
         border_radius: 0,
         pop_cap: 0,
         vision_radius: 5,
-        passive_yield: Some((ResourceKind::Timber, 5)),
+        passive_yield: None,
     },
     BuildingSpec {
         label: "Mine",
@@ -456,6 +473,14 @@ impl BuildingKind {
         BUILDING_SPECS[self as usize]
     }
 
+    pub const fn worker_resource(self) -> Option<ResourceKind> {
+        match self {
+            Self::Farm => Some(ResourceKind::Food),
+            Self::Woodcutter => Some(ResourceKind::Timber),
+            Self::City | Self::Mine | Self::Barracks | Self::Library | Self::Wonder => None,
+        }
+    }
+
     pub const fn can_train(self, unit: UnitKind) -> bool {
         matches!(
             (self, unit),
@@ -467,6 +492,7 @@ impl BuildingKind {
                         | UnitKind::Cavalry
                         | UnitKind::Siege
                         | UnitKind::SupplyWagon
+                        | UnitKind::Scout
                 )
         )
     }
@@ -478,6 +504,7 @@ pub enum Order {
     MoveTo(Vec2),
     Attack(EntityId),
     Gather(EntityId),
+    Work(EntityId),
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -512,6 +539,10 @@ pub enum Command {
     },
     Research(TechTrack),
     AdvanceAge,
+    Work {
+        units: Vec<EntityId>,
+        building: EntityId,
+    },
 }
 
 #[cfg(test)]

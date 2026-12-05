@@ -22,6 +22,8 @@ const GATHER_AMOUNT: i32 = 8;
 const ATTRITION_INTERVAL: u64 = 40;
 const ATTRITION_DAMAGE: i32 = 3;
 const ECONOMY_INTERVAL: u64 = TICKS_PER_SECOND as u64;
+const OPENING_INCOME_PERIOD: i32 = 30;
+const OPENING_INCOME_RATE: i32 = 10;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Faction {
@@ -153,28 +155,16 @@ impl World {
             }
         }
         self.spawn_building(owner, BuildingKind::City, city_tile);
-        self.spawn_unit(
-            owner,
-            UnitKind::Citizen,
-            Vec2::from_tile(city_tile.0 + 2, city_tile.1 + 1),
-        );
-        self.spawn_unit(
-            owner,
-            UnitKind::Citizen,
-            Vec2::from_tile(city_tile.0 + 2, city_tile.1 - 1),
-        );
+        self.spawn_starting_workplaces(owner, city_tile);
+        let (x, y) = city_tile;
         for extra in 0..i32::from(nation.spec().extra_citizens) {
             self.spawn_unit(
                 owner,
                 UnitKind::Citizen,
-                Vec2::from_tile(city_tile.0 + 2, city_tile.1 + 2 + extra),
+                Vec2::from_tile(x + 2, y + 1 + extra),
             );
         }
-        self.spawn_unit(
-            owner,
-            UnitKind::Hoplite,
-            Vec2::from_tile(city_tile.0 - 2, city_tile.1 + 2),
-        );
+        self.spawn_unit(owner, UnitKind::Scout, Vec2::from_tile(x + 2, y));
 
         let local_nodes = [
             (ResourceKind::Timber, (city_tile.0 + 4, city_tile.1 - 3)),
@@ -194,6 +184,30 @@ impl World {
                     },
                 );
             }
+        }
+    }
+
+    fn spawn_starting_workplaces(&mut self, owner: FactionId, (x, y): (i32, i32)) {
+        self.spawn_building(owner, BuildingKind::Library, (x + 3, y + 3));
+        for dx in [-3, 0, 3] {
+            let tile = (x + dx, y - 3);
+            let farm = self.spawn_building(owner, BuildingKind::Farm, tile);
+            self.spawn_starting_worker(owner, farm, tile);
+        }
+        let camp = self.spawn_building(owner, BuildingKind::Woodcutter, (x - 3, y + 3));
+        for dy in [2, 3] {
+            let tile = (x - 4, y + dy);
+            if let Some(index) = self.map.index(tile.0, tile.1) {
+                self.map.tiles[index] = Terrain::Forest;
+            }
+            self.spawn_starting_worker(owner, camp, (x - 3, y + dy));
+        }
+    }
+
+    fn spawn_starting_worker(&mut self, owner: FactionId, building: EntityId, (x, y): (i32, i32)) {
+        let id = self.spawn_unit(owner, UnitKind::Citizen, Vec2::from_tile(x, y));
+        if let Some(worker) = self.units.get_mut(&id) {
+            worker.order = Order::Work(building);
         }
     }
 
@@ -344,6 +358,7 @@ impl World {
             Command::SetRally { building, target } => self.set_rally(actor, *building, *target),
             Command::Research(track) => self.try_research(actor, *track),
             Command::AdvanceAge => self.try_advance_age(actor),
+            Command::Work { units, building } => self.order_work(actor, units, *building),
         }
     }
 
@@ -422,6 +437,43 @@ impl World {
                 && u.kind == UnitKind::Citizen
             {
                 u.order = Order::Gather(node);
+            }
+        }
+    }
+
+    fn order_work(&mut self, actor: FactionId, units: &[EntityId], target: EntityId) {
+        let Some(building) = self.buildings.get(&target).filter(|b| b.owner == actor) else {
+            return;
+        };
+        let capacity = match building.kind.worker_resource() {
+            Some(ResourceKind::Food) => 1,
+            Some(ResourceKind::Timber) => {
+                let (x, y) = building.tile;
+                (y - 1..=y + 1)
+                    .flat_map(|ty| (x - 1..=x + 1).map(move |tx| (tx, ty)))
+                    .filter(|&(tx, ty)| self.map.terrain_at(tx, ty) == Terrain::Forest)
+                    .count()
+            }
+            _ => return,
+        };
+        let order = Order::Work(target);
+        let occupied = self
+            .units
+            .values()
+            .filter(|unit| unit.order == order)
+            .count();
+        let mut openings = capacity.saturating_sub(occupied);
+        for id in units {
+            if openings == 0 {
+                break;
+            }
+            if let Some(unit) = self.units.get_mut(id)
+                && unit.owner == actor
+                && unit.kind == UnitKind::Citizen
+                && unit.order != order
+            {
+                unit.order = order;
+                openings -= 1;
             }
         }
     }
@@ -529,18 +581,15 @@ impl World {
         if !self.tick.0.is_multiple_of(ECONOMY_INTERVAL) {
             return;
         }
-        let yields: Vec<(FactionId, ResourceKind, i32)> = self
-            .buildings
-            .values()
-            .filter_map(|b| {
-                b.kind
-                    .spec()
-                    .passive_yield
-                    .map(|(k, amt)| (b.owner, k, amt))
-            })
-            .collect();
-        for (owner, kind, amount) in yields {
-            if let Some(faction) = self.factions.get_mut(&owner) {
+        for building in self.buildings.values() {
+            let Some(faction) = self.factions.get_mut(&building.owner) else {
+                continue;
+            };
+            if building.kind == BuildingKind::City {
+                credit_opening_income(faction, ResourceKind::Food, self.tick);
+                credit_opening_income(faction, ResourceKind::Timber, self.tick);
+            }
+            if let Some((kind, amount)) = building.kind.spec().passive_yield {
                 let tech_scaled = (amount * faction.tech.economy_percent()) / 100;
                 let nation_scaled = (tech_scaled * faction.nation.resource_yield_pct(kind)) / 100;
                 faction.resources.add_kind(kind, nation_scaled.max(1));
@@ -600,6 +649,31 @@ impl World {
             }
             Order::Gather(node_id) => self.step_gather(id, &unit, node_id, next_cooldown),
             Order::Attack(target_id) => self.step_attack(id, &unit, target_id, next_cooldown),
+            Order::Work(building) => self.step_work(&unit, building),
+        }
+    }
+
+    fn step_work(&mut self, worker: &Unit, target: EntityId) {
+        let workplace = self
+            .buildings
+            .get(&target)
+            .filter(|building| building.owner == worker.owner)
+            .and_then(|building| Some((building.center(), building.kind.worker_resource()?)));
+        let Some((pos, resource)) = workplace else {
+            if let Some(unit) = self.units.get_mut(&worker.id) {
+                unit.order = Order::Idle;
+            }
+            return;
+        };
+        if worker.pos.distance_sq(pos) > i64::from(FIXED_SCALE).pow(2) {
+            let next = worker.pos.step_toward(pos, self.effective_speed(worker));
+            if let Some(unit) = self.units.get_mut(&worker.id) {
+                unit.pos = next;
+            }
+        } else if self.tick.0.is_multiple_of(ECONOMY_INTERVAL)
+            && let Some(faction) = self.factions.get_mut(&worker.owner)
+        {
+            credit_opening_income(faction, resource, self.tick);
         }
     }
 
@@ -752,6 +826,9 @@ impl World {
             .map(|u| (u.owner, u.pos))
             .collect();
         for unit in self.units.values_mut() {
+            if unit.kind == UnitKind::Scout {
+                continue;
+            }
             let (tx, ty) = unit.pos.to_tile();
             let in_hostile = self
                 .map
@@ -875,6 +952,15 @@ fn nearest_border_owner(
         .map(|(owner, _)| owner)
 }
 
+fn credit_opening_income(faction: &mut Faction, kind: ResourceKind, tick: Tick) {
+    let rate = OPENING_INCOME_RATE * faction.tech.economy_percent() / 100;
+    let rate = rate * faction.nation.resource_yield_pct(kind) / 100;
+    let second = ((tick.0 / ECONOMY_INTERVAL - 1) % OPENING_INCOME_PERIOD as u64) as i32;
+    let amount =
+        rate * (second + 1) / OPENING_INCOME_PERIOD - rate * second / OPENING_INCOME_PERIOD;
+    faction.resources.add_kind(kind, amount);
+}
+
 fn starting_positions(map_size: i32, count: usize) -> Vec<(i32, i32)> {
     let margin = 8;
     let far = map_size - margin - 1;
@@ -895,6 +981,89 @@ fn starting_positions(map_size: i32, count: usize) -> Vec<(i32, i32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn small_town_starts_with_a_scout_and_staffed_economy() {
+        let mut world = World::new_skirmish_with_nations(17, &[("Player", Nation::Rome)]);
+        let owner = FactionId(0);
+        let kinds: Vec<_> = world.units.values().map(|u| u.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                UnitKind::Citizen,
+                UnitKind::Citizen,
+                UnitKind::Citizen,
+                UnitKind::Citizen,
+                UnitKind::Citizen,
+                UnitKind::Scout
+            ]
+        );
+        let buildings: Vec<_> = world.buildings.values().map(|b| b.kind).collect();
+        assert_eq!(
+            buildings,
+            [
+                BuildingKind::City,
+                BuildingKind::Library,
+                BuildingKind::Farm,
+                BuildingKind::Farm,
+                BuildingKind::Farm,
+                BuildingKind::Woodcutter
+            ]
+        );
+        let before = world.factions[&owner].resources;
+        for _ in 0..30 * TICKS_PER_SECOND {
+            world.step(&[]);
+        }
+        let after = world.factions[&owner].resources;
+        assert_eq!(after.food - before.food, 40);
+        assert_eq!(after.timber - before.timber, 30);
+    }
+
+    #[test]
+    fn farm_slot_is_reserved_and_reopens_when_worker_leaves() {
+        let mut world = World::new_skirmish_with_nations(17, &[("Player", Nation::Rome)]);
+        let owner = FactionId(0);
+        let farm = world
+            .buildings
+            .values()
+            .find(|b| b.kind == BuildingKind::Farm)
+            .unwrap()
+            .id;
+        let mut workers = world
+            .units
+            .values()
+            .filter(|u| u.kind == UnitKind::Citizen)
+            .map(|u| u.id);
+        let resident = workers.next().unwrap();
+        let first = workers.next().unwrap();
+        let second = workers.next().unwrap();
+        let work = Command::Work {
+            units: vec![first, second],
+            building: farm,
+        };
+        world.step(&[(owner, work.clone())]);
+        assert_ne!(world.units[&first].order, Order::Work(farm));
+        world.step(&[
+            (
+                owner,
+                Command::Move {
+                    units: vec![resident],
+                    target: Vec2::from_tile(15, 15),
+                },
+            ),
+            (owner, work),
+        ]);
+        assert_eq!(world.units[&first].order, Order::Work(farm));
+        assert_ne!(world.units[&second].order, Order::Work(farm));
+        for _ in 0..30 * TICKS_PER_SECOND {
+            world.step(&[]);
+        }
+        let before = world.factions[&owner].resources.food;
+        for _ in 0..30 * TICKS_PER_SECOND {
+            world.step(&[]);
+        }
+        assert_eq!(world.factions[&owner].resources.food - before, 30);
+    }
 
     #[test]
     fn identical_seeds_and_commands_produce_identical_checksums() {
@@ -1034,6 +1203,13 @@ mod tests {
     #[test]
     fn library_research_requires_library_and_expands_civic_borders() {
         let mut world = World::new_skirmish(19, &["Rome"]);
+        let library = world
+            .buildings
+            .values()
+            .find(|b| b.owner == FactionId(0) && b.kind == BuildingKind::Library)
+            .unwrap()
+            .id;
+        world.buildings.remove(&library);
         world.factions.get_mut(&FactionId(0)).unwrap().resources =
             Resources::new(500, 500, 500, 500, 500, 0);
         world.step(&[(FactionId(0), Command::Research(TechTrack::Civic))]);

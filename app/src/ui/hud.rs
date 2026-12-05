@@ -209,6 +209,7 @@ fn command_buttons(ctrl: Controller) -> impl IntoElement {
         .flex_row()
         .gap_2()
         .child(train_button(ctrl, UnitKind::Citizen))
+        .child(train_button(ctrl, UnitKind::Scout))
         .child(train_button(ctrl, UnitKind::Hoplite))
         .child(train_button(ctrl, UnitKind::Slinger))
         .child(train_button(ctrl, UnitKind::Cavalry))

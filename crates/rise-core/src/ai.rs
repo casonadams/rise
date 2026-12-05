@@ -86,7 +86,7 @@ fn maybe_launch_attack(world: &World, faction: FactionId) -> Option<Command> {
     let army: Vec<_> = world
         .units
         .values()
-        .filter(|u| u.owner == faction && u.kind != UnitKind::Citizen && u.order == Order::Idle)
+        .filter(|u| u.owner == faction && u.kind.is_combatant() && u.order == Order::Idle)
         .map(|u| u.id)
         .collect();
     if army.len() < 3 {
