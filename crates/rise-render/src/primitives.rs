@@ -45,6 +45,8 @@ impl Default for MeshLibrary {
             UnitKind::Hoplite,
             UnitKind::Slinger,
             UnitKind::Cavalry,
+            UnitKind::Siege,
+            UnitKind::SupplyWagon,
         ] {
             meshes.insert(MeshKey::Unit(kind), unit_mesh(kind));
         }
@@ -144,6 +146,16 @@ fn unit_mesh(kind: UnitKind) -> Mesh {
             cube(&mut m, 0.28, 0.0, 0.36, 0.16, WOOD);
             cube(&mut m, 0.12, 0.36, 0.72, 0.12, TEAM);
             cube(&mut m, 0.09, 0.72, 0.9, 0.09, STONE);
+        }
+        UnitKind::Siege => {
+            cube(&mut m, 0.34, 0.0, 0.26, 0.24, WOOD);
+            cube(&mut m, 0.14, 0.26, 0.62, 0.14, STONE_DARK);
+            m.add_pyramid(Vec3::new(0.0, 0.62, 0.0), 0.16, 0.24, TEAM);
+        }
+        UnitKind::SupplyWagon => {
+            cube(&mut m, 0.3, 0.0, 0.22, 0.2, WOOD);
+            cube(&mut m, 0.26, 0.22, 0.56, 0.18, STONE);
+            m.add_pyramid(Vec3::new(0.0, 0.56, 0.0), 0.26, 0.16, TEAM);
         }
     }
     m

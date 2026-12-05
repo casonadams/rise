@@ -212,6 +212,8 @@ fn command_buttons(ctrl: Controller) -> impl IntoElement {
         .child(train_button(ctrl, UnitKind::Hoplite))
         .child(train_button(ctrl, UnitKind::Slinger))
         .child(train_button(ctrl, UnitKind::Cavalry))
+        .child(train_button(ctrl, UnitKind::Siege))
+        .child(train_button(ctrl, UnitKind::SupplyWagon))
         .child(button("Build Farm", false, move || {
             ctrl.dispatch(Action::StartBuild(BuildChoice::Building(
                 BuildingKind::Farm,

@@ -17,6 +17,7 @@ use crate::wonder::{WONDER_VICTORY_POINTS, WonderKind};
 const DEFAULT_MAP_SIZE: i32 = 48;
 const GATHER_RANGE: i32 = FIXED_SCALE * 2;
 const AGGRO_RANGE: i32 = FIXED_SCALE * 5;
+const SUPPLY_RANGE: i32 = FIXED_SCALE * 5;
 const GATHER_AMOUNT: i32 = 8;
 const ATTRITION_INTERVAL: u64 = 40;
 const ATTRITION_DAMAGE: i32 = 3;
@@ -612,7 +613,7 @@ impl World {
     }
 
     fn step_idle_aggro(&mut self, id: EntityId, unit: &Unit) {
-        if unit.kind == UnitKind::Citizen || !self.tick.0.is_multiple_of(4) {
+        if !unit.kind.is_combatant() || !self.tick.0.is_multiple_of(4) {
             return;
         }
         let target = self
@@ -667,6 +668,12 @@ impl World {
             return;
         };
         let spec = unit.kind.spec();
+        if spec.attack <= 0 {
+            if let Some(u) = self.units.get_mut(&id) {
+                u.order = Order::Idle;
+            }
+            return;
+        }
         if unit.pos.distance(target_pos) > spec.range {
             let speed = self.effective_speed(unit);
             let next_pos = unit.pos.step_toward(target_pos, speed);
@@ -696,15 +703,16 @@ impl World {
                         f.age.combat_percent(),
                     )
                 });
-        let counter_pct = self
-            .units
-            .get(&target_id)
-            .map_or(100, |t| attacker.kind.counter_percent(t.kind));
+        let target_pct = if let Some(target_unit) = self.units.get(&target_id) {
+            attacker.kind.counter_percent(target_unit.kind)
+        } else {
+            attacker.kind.spec().building_damage_pct
+        };
         let scaled = (i64::from(base)
             * i64::from(tech_pct)
             * i64::from(nation_pct)
             * i64::from(age_pct)
-            * i64::from(counter_pct))
+            * i64::from(target_pct))
             / 100_000_000;
         (scaled as i32).max(1)
     }
@@ -737,11 +745,22 @@ impl World {
         if !self.tick.0.is_multiple_of(ATTRITION_INTERVAL) {
             return;
         }
+        let wagons: Vec<(FactionId, Vec2)> = self
+            .units
+            .values()
+            .filter(|u| u.kind == UnitKind::SupplyWagon)
+            .map(|u| (u.owner, u.pos))
+            .collect();
         for unit in self.units.values_mut() {
             let (tx, ty) = unit.pos.to_tile();
-            if let Some(tile_owner) = self.map.owner_at(tx, ty)
-                && tile_owner != unit.owner
-            {
+            let in_hostile = self
+                .map
+                .owner_at(tx, ty)
+                .is_some_and(|owner| owner != unit.owner);
+            let supplied = wagons
+                .iter()
+                .any(|&(owner, pos)| owner == unit.owner && unit.pos.distance(pos) <= SUPPLY_RANGE);
+            if in_hostile && !supplied {
                 unit.hp -= ATTRITION_DAMAGE;
             }
         }
@@ -1201,5 +1220,58 @@ mod tests {
         assert_eq!(world.units[&hoplite].order, Order::Attack(cavalry));
         let damage_dealt = cav_hp_before - world.units[&cavalry].hp;
         assert!(damage_dealt > UnitKind::Hoplite.spec().attack);
+    }
+
+    #[test]
+    fn supply_wagon_protects_nearby_units_from_hostile_attrition() {
+        let mut world = World::new_skirmish(67, &["Rome", "Egypt"]);
+        let enemy_city = world
+            .buildings
+            .values()
+            .find(|b| b.owner == FactionId(1) && b.kind == BuildingKind::City)
+            .unwrap()
+            .tile;
+        let invader = world.spawn_unit(
+            FactionId(0),
+            UnitKind::Hoplite,
+            Vec2::from_tile(enemy_city.0 - 7, enemy_city.1),
+        );
+        world.spawn_unit(
+            FactionId(0),
+            UnitKind::SupplyWagon,
+            Vec2::from_tile(enemy_city.0 - 8, enemy_city.1),
+        );
+        let hp_before = world.units[&invader].hp;
+        for _ in 0..ATTRITION_INTERVAL {
+            world.step(&[]);
+        }
+        assert_eq!(world.units[&invader].hp, hp_before);
+    }
+
+    #[test]
+    fn siege_unit_deals_bonus_damage_to_buildings() {
+        let mut world = World::new_skirmish(71, &["Rome", "Egypt"]);
+        let enemy_city = world
+            .buildings
+            .values()
+            .find(|b| b.owner == FactionId(1) && b.kind == BuildingKind::City)
+            .unwrap()
+            .id;
+        let city_pos = world.buildings[&enemy_city].center();
+        let hp_before = world.buildings[&enemy_city].hp;
+        let catapult = world.spawn_unit(
+            FactionId(0),
+            UnitKind::Siege,
+            Vec2::new(city_pos.x - FIXED_SCALE * 3, city_pos.y),
+        );
+        world.step(&[(
+            FactionId(0),
+            Command::Attack {
+                units: vec![catapult],
+                target: enemy_city,
+            },
+        )]);
+        let damage = hp_before - world.buildings[&enemy_city].hp;
+        assert!(damage >= UnitKind::Siege.spec().attack * 2);
     }
 }

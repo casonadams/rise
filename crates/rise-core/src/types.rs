@@ -163,6 +163,8 @@ pub enum UnitKind {
     Hoplite,
     Slinger,
     Cavalry,
+    Siege,
+    SupplyWagon,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -171,6 +173,7 @@ pub struct UnitSpec {
     pub cost: Resources,
     pub max_hp: i32,
     pub attack: i32,
+    pub building_damage_pct: i32,
     pub range: i32,
     pub speed_per_tick: i32,
     pub cooldown_ticks: u16,
@@ -179,74 +182,120 @@ pub struct UnitSpec {
     pub vision_radius: i32,
 }
 
+const UNIT_SPECS: [UnitSpec; 6] = [
+    UnitSpec {
+        label: "Citizen",
+        cost: Resources::new(50, 0, 0, 0, 0, 0),
+        max_hp: 45,
+        attack: 4,
+        building_damage_pct: 100,
+        range: FIXED_SCALE,
+        speed_per_tick: 120,
+        cooldown_ticks: 24,
+        train_ticks: 60,
+        pop_cost: 1,
+        vision_radius: 6,
+    },
+    UnitSpec {
+        label: "Hoplite",
+        cost: Resources::new(40, 20, 15, 0, 0, 0),
+        max_hp: 110,
+        attack: 14,
+        building_damage_pct: 100,
+        range: FIXED_SCALE,
+        speed_per_tick: 110,
+        cooldown_ticks: 20,
+        train_ticks: 70,
+        pop_cost: 1,
+        vision_radius: 7,
+    },
+    UnitSpec {
+        label: "Slinger",
+        cost: Resources::new(30, 35, 0, 0, 0, 0),
+        max_hp: 65,
+        attack: 11,
+        building_damage_pct: 75,
+        range: FIXED_SCALE * 5,
+        speed_per_tick: 125,
+        cooldown_ticks: 22,
+        train_ticks: 65,
+        pop_cost: 1,
+        vision_radius: 8,
+    },
+    UnitSpec {
+        label: "Light Horse",
+        cost: Resources::new(70, 0, 30, 20, 0, 0),
+        max_hp: 150,
+        attack: 18,
+        building_damage_pct: 100,
+        range: FIXED_SCALE + 200,
+        speed_per_tick: 175,
+        cooldown_ticks: 18,
+        train_ticks: 90,
+        pop_cost: 2,
+        vision_radius: 10,
+    },
+    UnitSpec {
+        label: "Catapult",
+        cost: Resources::new(0, 100, 75, 40, 0, 0),
+        max_hp: 140,
+        attack: 22,
+        building_damage_pct: 250,
+        range: FIXED_SCALE * 7,
+        speed_per_tick: 75,
+        cooldown_ticks: 40,
+        train_ticks: 110,
+        pop_cost: 2,
+        vision_radius: 9,
+    },
+    UnitSpec {
+        label: "Supply Wagon",
+        cost: Resources::new(60, 60, 0, 40, 0, 0),
+        max_hp: 120,
+        attack: 0,
+        building_damage_pct: 0,
+        range: FIXED_SCALE,
+        speed_per_tick: 115,
+        cooldown_ticks: 30,
+        train_ticks: 80,
+        pop_cost: 1,
+        vision_radius: 7,
+    },
+];
+
 impl UnitKind {
     pub const fn spec(self) -> UnitSpec {
-        match self {
-            Self::Citizen => UnitSpec {
-                label: "Citizen",
-                cost: Resources::new(50, 0, 0, 0, 0, 0),
-                max_hp: 45,
-                attack: 4,
-                range: FIXED_SCALE,
-                speed_per_tick: 120,
-                cooldown_ticks: 24,
-                train_ticks: 60,
-                pop_cost: 1,
-                vision_radius: 6,
-            },
-            Self::Hoplite => UnitSpec {
-                label: "Hoplite",
-                cost: Resources::new(40, 20, 15, 0, 0, 0),
-                max_hp: 110,
-                attack: 14,
-                range: FIXED_SCALE,
-                speed_per_tick: 110,
-                cooldown_ticks: 20,
-                train_ticks: 70,
-                pop_cost: 1,
-                vision_radius: 7,
-            },
-            Self::Slinger => UnitSpec {
-                label: "Slinger",
-                cost: Resources::new(30, 35, 0, 0, 0, 0),
-                max_hp: 65,
-                attack: 11,
-                range: FIXED_SCALE * 5,
-                speed_per_tick: 125,
-                cooldown_ticks: 22,
-                train_ticks: 65,
-                pop_cost: 1,
-                vision_radius: 8,
-            },
-            Self::Cavalry => UnitSpec {
-                label: "Light Horse",
-                cost: Resources::new(70, 0, 30, 20, 0, 0),
-                max_hp: 150,
-                attack: 18,
-                range: FIXED_SCALE + 200,
-                speed_per_tick: 175,
-                cooldown_ticks: 18,
-                train_ticks: 90,
-                pop_cost: 2,
-                vision_radius: 10,
-            },
-        }
+        UNIT_SPECS[self as usize]
+    }
+
+    pub const fn is_combatant(self) -> bool {
+        !matches!(self, Self::Citizen | Self::SupplyWagon)
     }
 
     pub const fn counter_percent(self, target: Self) -> i32 {
         match (self, target) {
             (Self::Hoplite, Self::Cavalry)
-            | (Self::Cavalry, Self::Slinger)
+            | (Self::Cavalry, Self::Slinger | Self::Siege)
             | (Self::Slinger, Self::Hoplite) => 150,
             (
-                Self::Citizen | Self::Hoplite | Self::Slinger | Self::Cavalry,
-                Self::Citizen | Self::Hoplite | Self::Slinger | Self::Cavalry,
+                Self::Citizen
+                | Self::Hoplite
+                | Self::Slinger
+                | Self::Cavalry
+                | Self::Siege
+                | Self::SupplyWagon,
+                Self::Citizen
+                | Self::Hoplite
+                | Self::Slinger
+                | Self::Cavalry
+                | Self::Siege
+                | Self::SupplyWagon,
             ) => 100,
         }
     }
 
     pub const fn era_label(self, age: Age) -> &'static str {
-        const ERA_LABELS: [[&str; 8]; 4] = [
+        const ERA_LABELS: [[&str; 8]; 6] = [
             [
                 "Citizen", "Citizen", "Citizen", "Citizen", "Citizen", "Citizen", "Citizen",
                 "Citizen",
@@ -280,6 +329,26 @@ impl UnitKind {
                 "Armored Car",
                 "Main Tank",
                 "Main Tank",
+            ],
+            [
+                "Catapult",
+                "Catapult",
+                "Trebuchet",
+                "Bombard",
+                "Cannon",
+                "Artillery",
+                "Howitzer",
+                "Rocket Art.",
+            ],
+            [
+                "Supply Wagon",
+                "Supply Wagon",
+                "Supply Wagon",
+                "Supply Wagon",
+                "Supply Wagon",
+                "Supply Truck",
+                "Supply Truck",
+                "Supply Truck",
             ],
         ];
         ERA_LABELS[self as usize][age as usize]
@@ -393,7 +462,11 @@ impl BuildingKind {
             (Self::City, UnitKind::Citizen)
                 | (
                     Self::Barracks,
-                    UnitKind::Hoplite | UnitKind::Slinger | UnitKind::Cavalry
+                    UnitKind::Hoplite
+                        | UnitKind::Slinger
+                        | UnitKind::Cavalry
+                        | UnitKind::Siege
+                        | UnitKind::SupplyWagon
                 )
         )
     }
