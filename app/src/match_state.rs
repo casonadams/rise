@@ -90,7 +90,7 @@ pub(crate) struct MatchState {
     pub(crate) pending_commands: Vec<Command>,
     pub(crate) committed_turns: VecDeque<TurnBatch>,
     pub(crate) sub_tick: u64,
-    pub(crate) next_submit_turn: u64,
+    next_submit_turn: u64,
     pub(crate) build_mode: Option<BuildChoice>,
     pub(crate) hover_tile: Option<(i32, i32)>,
     pub(crate) select_rect: Option<SelectRect>,
@@ -490,6 +490,15 @@ impl MatchState {
         self.prune_selection();
     }
 
+    pub(crate) fn take_submission_turn(&mut self) -> Option<u64> {
+        let turn = self.world.tick.0 / TICKS_PER_TURN;
+        if self.sub_tick != 0 || !self.committed_turns.is_empty() || turn != self.next_submit_turn {
+            return None;
+        }
+        self.next_submit_turn += 1;
+        Some(turn)
+    }
+
     pub(crate) fn tick_lockstep(&mut self) -> bool {
         if self.sub_tick == 0 {
             let Some(batch) = self.committed_turns.pop_front() else {
@@ -533,6 +542,26 @@ impl MatchState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_delayed_commit_does_not_send_inputs_for_unplayed_turns() {
+        let mut state = MatchState::solo(17, "Player", Nation::Rome);
+        assert_eq!(state.take_submission_turn(), Some(0));
+        for _ in 0..TICKS_PER_TURN * 2 {
+            assert!(!state.tick_lockstep());
+            assert_eq!(state.take_submission_turn(), None);
+        }
+
+        state.committed_turns.push_back(TurnBatch {
+            turn: 0,
+            commands: Vec::new(),
+        });
+        for _ in 0..TICKS_PER_TURN {
+            assert_eq!(state.take_submission_turn(), None);
+            assert!(state.tick_lockstep());
+        }
+        assert_eq!(state.take_submission_turn(), Some(1));
+    }
 
     #[test]
     fn selected_city_is_pickable_over_workers_and_reports_its_production() {

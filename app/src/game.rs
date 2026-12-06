@@ -140,12 +140,9 @@ fn advance_simulation(ctrl: Controller, rt: &Rc<RefCell<Runtime>>, step_counter:
         if matches!(session, SessionMode::Solo) {
             m.tick_solo();
         } else {
-            if m.sub_tick == 0 && m.committed_turns.is_empty() {
-                let cmds: Vec<Command> = std::mem::take(&mut m.pending_commands);
-                let checksum = (m.next_submit_turn > 0 && m.next_submit_turn.is_multiple_of(5))
-                    .then(|| m.world.checksum());
-                let turn = m.next_submit_turn;
-                m.next_submit_turn += 1;
+            if let Some(turn) = m.take_submission_turn() {
+                let cmds = std::mem::take(&mut m.pending_commands);
+                let checksum = (turn > 0 && turn.is_multiple_of(5)).then(|| m.world.checksum());
                 updates = session.submit_turn(turn, cmds, checksum, &m.world);
             }
             m.tick_lockstep();
