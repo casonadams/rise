@@ -1,8 +1,9 @@
 use std::collections::VecDeque;
 
 use rise_core::{
-    Age, BuildingKind, Command, EntityId, FIXED_SCALE, FactionId, Nation, ResearchProject,
-    Resources, TechLevels, UnitKind, WonderKind, World, ai,
+    Age, BuildingKind, Command, EntityId, FIXED_SCALE, FactionId, MerchantDeployment, Nation,
+    RareKind, RareSite, ResearchProject, Resources, TICKS_PER_SECOND, TechLevels, UnitKind,
+    WonderKind, World, ai,
 };
 use rise_net::{SeatInfo, SeatKind, TICKS_PER_TURN, TurnBatch, build_world_from_seats};
 use rise_render::{IsoCamera, SelectRect};
@@ -39,14 +40,19 @@ pub(crate) struct HudState {
     pub(crate) research: Vec<(ResearchProject, Option<u32>)>,
     pub(crate) cities: (usize, usize),
     pub(crate) construction: Option<(BuildingKind, u32)>,
+    pub(crate) hovered_rare: Option<RareKind>,
+    pub(crate) connected_rares: Vec<RareKind>,
     pub(crate) wonder_points: u16,
     pub(crate) pop_used: u16,
     pub(crate) pop_cap: u16,
     pub(crate) tick: u64,
     pub(crate) selected_count: usize,
     pub(crate) selected_label: String,
+    pub(crate) selected_building: Option<BuildingKind>,
+    pub(crate) production: Option<(UnitKind, u16, usize)>,
     pub(crate) build_mode: Option<BuildChoice>,
     pub(crate) winner: Option<String>,
+    pub(crate) player_won: bool,
 }
 
 impl Default for HudState {
@@ -58,14 +64,19 @@ impl Default for HudState {
             research: Vec::new(),
             cities: (0, 0),
             construction: None,
+            hovered_rare: None,
+            connected_rares: Vec::new(),
             wonder_points: 0,
             pop_used: 0,
             pop_cap: 0,
             tick: 0,
             selected_count: 0,
             selected_label: "None".into(),
+            selected_building: None,
+            production: None,
             build_mode: None,
             winner: None,
+            player_won: false,
         }
     }
 }
@@ -86,6 +97,77 @@ pub(crate) struct MatchState {
 }
 
 impl MatchState {
+    pub(crate) fn hud(&self) -> HudState {
+        let Some(f) = self.world.factions.get(&self.local_faction) else {
+            return HudState::default();
+        };
+        let selected_building = self.selected_building();
+        let production = selected_building.and_then(|building| {
+            let front = building.queue.front()?;
+            Some((front.kind, front.ticks_left, building.queue.len()))
+        });
+        let winner = self
+            .world
+            .winner
+            .and_then(|w| self.world.factions.get(&w).map(|f| f.name.clone()));
+        let mut connected_rares: Vec<_> = self.world.connected_rares(self.local_faction).collect();
+        connected_rares.sort_unstable();
+        connected_rares.dedup();
+        HudState {
+            resources: f.resources,
+            age: f.age,
+            tech: f.tech,
+            research: self.world.research_jobs(self.local_faction).collect(),
+            cities: (
+                self.world.city_count(self.local_faction),
+                self.world.city_limit(self.local_faction),
+            ),
+            construction: self
+                .world
+                .construction_sites(self.local_faction)
+                .next()
+                .map(|(kind, _, ticks)| (kind, ticks)),
+            hovered_rare: self
+                .hover_tile
+                .and_then(|tile| self.rare_at(tile))
+                .map(|site| site.kind),
+            connected_rares,
+            wonder_points: self.world.wonder_points(self.local_faction),
+            pop_used: self.world.population_used(self.local_faction),
+            pop_cap: self.world.population_cap(self.local_faction),
+            tick: self.world.tick.0,
+            selected_count: self.selected.len(),
+            selected_label: self.selection_label(f.age),
+            selected_building: selected_building.map(|b| b.kind),
+            production,
+            build_mode: self.build_mode,
+            winner,
+            player_won: self.world.winner == Some(self.local_faction),
+        }
+    }
+
+    fn selected_building(&self) -> Option<&rise_core::Building> {
+        self.selected
+            .first()
+            .and_then(|id| self.world.buildings.get(id))
+            .filter(|b| b.owner == self.local_faction)
+    }
+
+    fn selection_label(&self, age: Age) -> String {
+        if let Some(unit) = self
+            .selected
+            .first()
+            .and_then(|id| self.world.units.get(id))
+        {
+            return self.unit_label(unit.id, unit.kind, age);
+        }
+        self.selected_building()
+            .map_or("None", |b| {
+                b.wonder.map_or(b.kind.spec().label, |w| w.spec().label)
+            })
+            .to_owned()
+    }
+
     pub(crate) fn from_seats(seed: u64, seats: &[SeatInfo], local_faction: FactionId) -> Self {
         let world = build_world_from_seats(seed, seats);
         let ai_factions = seats
@@ -127,57 +209,6 @@ impl MatchState {
             build_mode: None,
             hover_tile: None,
             select_rect: None,
-        }
-    }
-
-    pub(crate) fn hud(&self) -> HudState {
-        let Some(f) = self.world.factions.get(&self.local_faction) else {
-            return HudState::default();
-        };
-        let selected_label = self
-            .selected
-            .first()
-            .and_then(|id| {
-                self.world
-                    .units
-                    .get(id)
-                    .map(|u| u.kind.era_label(f.age).to_owned())
-                    .or_else(|| {
-                        self.world.buildings.get(id).map(|b| {
-                            b.wonder
-                                .map_or(b.kind.spec().label, |w| w.spec().label)
-                                .to_owned()
-                        })
-                    })
-            })
-            .unwrap_or_else(|| "None".into());
-        let winner = self
-            .world
-            .winner
-            .and_then(|w| self.world.factions.get(&w).map(|f| f.name.clone()));
-
-        HudState {
-            resources: f.resources,
-            age: f.age,
-            tech: f.tech,
-            research: self.world.research_jobs(self.local_faction).collect(),
-            cities: (
-                self.world.city_count(self.local_faction),
-                self.world.city_limit(self.local_faction),
-            ),
-            construction: self
-                .world
-                .construction_sites(self.local_faction)
-                .next()
-                .map(|(kind, _, ticks)| (kind, ticks)),
-            wonder_points: self.world.wonder_points(self.local_faction),
-            pop_used: self.world.population_used(self.local_faction),
-            pop_cap: self.world.population_cap(self.local_faction),
-            tick: self.world.tick.0,
-            selected_count: self.selected.len(),
-            selected_label,
-            build_mode: self.build_mode,
-            winner,
         }
     }
 
@@ -273,33 +304,40 @@ impl MatchState {
     }
 
     fn select_near(&mut self, pos: rise_core::Vec2) {
-        let pick_radius = FIXED_SCALE + 400;
-        let hit_unit = self
-            .world
-            .units
-            .values()
-            .filter(|u| u.owner == self.local_faction && u.pos.distance(pos) <= pick_radius)
-            .min_by_key(|u| u.pos.distance_sq(pos))
-            .map(|u| u.id);
-
-        if let Some(id) = hit_unit {
-            self.selected = vec![id];
-            return;
-        }
         let hit_building = self
             .world
             .buildings
             .values()
-            .filter(|b| {
-                b.owner == self.local_faction && b.center().distance(pos) <= FIXED_SCALE * 2
+            .filter(|building| building.owner == self.local_faction)
+            .filter(|building| {
+                let half = FIXED_SCALE * building.kind.spec().footprint / 2;
+                let dx = pos.x - building.center().x;
+                let dy = pos.y - building.center().y;
+                (dx - dy).abs() <= half && (-3 * half..=half).contains(&(dx + dy))
             })
-            .min_by_key(|b| b.center().distance_sq(pos))
-            .map(|b| b.id);
-
-        self.selected = hit_building.into_iter().collect();
+            .min_by_key(|building| building.center().distance_sq(pos))
+            .map(|building| building.id);
+        if let Some(id) = hit_building.filter(|id| self.selected.as_slice() != [*id]) {
+            self.selected = vec![id];
+            return;
+        }
+        let hit_unit = self
+            .world
+            .units
+            .values()
+            .filter(|unit| {
+                unit.owner == self.local_faction && unit.pos.distance(pos) <= FIXED_SCALE + 400
+            })
+            .min_by_key(|unit| unit.pos.distance_sq(pos))
+            .map(|unit| unit.id);
+        self.selected = hit_unit.or(hit_building).into_iter().collect();
     }
 
     fn issue_context_order(&mut self, pos: rise_core::Vec2) {
+        if let Some(order) = self.merchant_order(pos.to_tile()) {
+            self.pending_commands.push(order);
+            return;
+        }
         let units: Vec<EntityId> = self
             .selected
             .iter()
@@ -307,16 +345,7 @@ impl MatchState {
             .filter(|id| self.world.units.contains_key(id))
             .collect();
         if units.is_empty() {
-            if let Some(&building) = self
-                .selected
-                .first()
-                .filter(|id| self.world.buildings.contains_key(id))
-            {
-                self.pending_commands.push(Command::SetRally {
-                    building,
-                    target: pos,
-                });
-            }
+            self.set_selected_rally(pos);
             return;
         }
         let pick_radius = FIXED_SCALE * 2;
@@ -359,34 +388,90 @@ impl MatchState {
             .push(Command::Move { units, target: pos });
     }
 
+    fn set_selected_rally(&mut self, target: rise_core::Vec2) {
+        if let Some(&building) = self
+            .selected
+            .first()
+            .filter(|id| self.world.buildings.contains_key(id))
+        {
+            self.pending_commands
+                .push(Command::SetRally { building, target });
+        }
+    }
+
+    fn rare_at(&self, tile: (i32, i32)) -> Option<&RareSite> {
+        self.world
+            .discovered_rares(self.local_faction)
+            .find(|site| site.pos.to_tile() == tile)
+    }
+
+    fn merchant_order(&self, tile: (i32, i32)) -> Option<Command> {
+        let site = self.rare_at(tile)?;
+        let merchant = self.selected.iter().copied().find(|id| {
+            self.world
+                .units
+                .get(id)
+                .is_some_and(|unit| unit.kind == UnitKind::Merchant)
+        })?;
+        Some(Command::DeployMerchant {
+            merchant,
+            site: site.id,
+        })
+    }
+
+    fn unit_label(&self, id: EntityId, kind: UnitKind, age: Age) -> String {
+        let label = kind.era_label(age);
+        let Some((rare, deployment)) = self.world.merchant_assignment(id) else {
+            return label.into();
+        };
+        let name = rare.spec().label;
+        match deployment {
+            MerchantDeployment::Approaching => format!("{label}: heading to {name}"),
+            MerchantDeployment::SettingUp(ticks) => {
+                let seconds = u32::from(ticks).div_ceil(TICKS_PER_SECOND);
+                format!("{label}: deploying at {name} ({seconds}s)")
+            }
+            MerchantDeployment::Trading => format!("{label}: trading {name}"),
+        }
+    }
+
     fn find_enemy_target(&self, pos: rise_core::Vec2, radius: i32) -> Option<EntityId> {
         let enemy_unit = self
             .world
             .units
             .values()
-            .filter(|u| u.owner != self.local_faction && u.pos.distance(pos) <= radius)
-            .min_by_key(|u| u.pos.distance_sq(pos))
-            .map(|u| u.id);
+            .filter(|unit| {
+                unit.owner != self.local_faction && unit.pos.distance(pos) <= radius && {
+                    let tile = unit.pos.to_tile();
+                    self.world.visibility_at(self.local_faction, tile.0, tile.1)
+                        == rise_core::Visibility::Visible
+                }
+            })
+            .min_by_key(|unit| unit.pos.distance_sq(pos))
+            .map(|unit| unit.id);
         if enemy_unit.is_some() {
             return enemy_unit;
         }
         self.world
             .buildings
             .values()
-            .filter(|b| b.owner != self.local_faction && b.center().distance(pos) <= radius)
-            .min_by_key(|b| b.center().distance_sq(pos))
-            .map(|b| b.id)
+            .filter(|building| {
+                building.owner != self.local_faction
+                    && building.center().distance(pos) <= radius
+                    && self.world.visibility_at(
+                        self.local_faction,
+                        building.tile.0,
+                        building.tile.1,
+                    ) != rise_core::Visibility::Unexplored
+            })
+            .min_by_key(|building| building.center().distance_sq(pos))
+            .map(|building| building.id)
     }
 
     pub(crate) fn queue_train(&mut self, kind: UnitKind) {
-        let can_train =
-            |b: &&rise_core::Building| b.owner == self.local_faction && b.kind.can_train(kind);
         let producer = self
-            .selected
-            .iter()
-            .filter_map(|id| self.world.buildings.get(id))
-            .find(can_train)
-            .or_else(|| self.world.buildings.values().find(can_train))
+            .selected_building()
+            .filter(|b| b.kind.can_train(kind))
             .map(|b| b.id);
         if let Some(building) = producer {
             self.pending_commands
@@ -442,5 +527,83 @@ impl MatchState {
         self.selected.retain(|id| {
             self.world.units.contains_key(id) || self.world.buildings.contains_key(id)
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selected_city_is_pickable_over_workers_and_reports_its_production() {
+        let mut state = MatchState::solo(17, "Player", Nation::Rome);
+        let city = state
+            .world
+            .buildings
+            .values()
+            .find(|building| {
+                building.owner == state.local_faction && building.kind == BuildingKind::City
+            })
+            .expect("skirmish starts with a city");
+        let city_id = city.id;
+        let center = city.center();
+        let local_faction = state.local_faction;
+        for unit in state
+            .world
+            .units
+            .values_mut()
+            .filter(|unit| unit.owner == local_faction)
+        {
+            unit.pos = center;
+        }
+        state
+            .world
+            .buildings
+            .get_mut(&city_id)
+            .unwrap()
+            .queue
+            .push_back(rise_core::TrainOrder {
+                kind: UnitKind::Citizen,
+                ticks_left: 37,
+            });
+
+        let (x, y) = state.camera.world_to_screen(center);
+        state.handle_click(x, y, 0);
+        let hud = state.hud();
+
+        assert_eq!(state.selected, vec![city_id]);
+        assert_eq!(hud.selected_label, "City");
+        assert_eq!(hud.selected_building, Some(BuildingKind::City));
+        assert_eq!(hud.production, Some((UnitKind::Citizen, 37, 1)));
+        state.handle_click(x, y, 0);
+        assert!(state.world.units.contains_key(&state.selected[0]));
+    }
+
+    #[test]
+    fn training_requires_a_selected_owned_producer() {
+        let mut state = MatchState::solo(23, "Player", Nation::Rome);
+        state.queue_train(UnitKind::Citizen);
+        assert!(state.pending_commands.is_empty());
+
+        let city_id = state
+            .world
+            .buildings
+            .values()
+            .find(|building| {
+                building.owner == state.local_faction && building.kind == BuildingKind::City
+            })
+            .unwrap()
+            .id;
+        state.selected.push(city_id);
+        state.queue_train(UnitKind::Citizen);
+        assert_eq!(
+            state.pending_commands,
+            vec![Command::Train {
+                building: city_id,
+                kind: UnitKind::Citizen,
+            }]
+        );
+        state.queue_train(UnitKind::Siege);
+        assert_eq!(state.pending_commands.len(), 1);
     }
 }

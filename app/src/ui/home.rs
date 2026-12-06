@@ -27,7 +27,7 @@ pub(crate) fn screen(ctrl: Controller) -> impl IntoElement {
                     .text_color(rgb(TEXT_GOLD)),
             )
             .child(
-                text("Historical RTS in Rust + nsh + iroh")
+                text("Lead a nation from its first town. Scout the map, raise an army and take the rival cities.")
                     .text_sm()
                     .text_color(rgb(TEXT_MUTED)),
             )
@@ -115,7 +115,7 @@ fn play_buttons(
                 nation: nation.get(),
             });
         }))
-        .child(button("Host Online (iroh)", false, move || {
+        .child(button("Host Online", false, move || {
             let player = non_empty_name(&name.get());
             ctrl.dispatch(Action::HostOnline { name: player });
         }))

@@ -1,4 +1,6 @@
 mod expansion;
+mod merchant;
+mod movement;
 mod research;
 mod trade;
 
@@ -9,11 +11,12 @@ use serde::{Deserialize, Serialize};
 use crate::fixed::{FIXED_SCALE, Vec2};
 use crate::map::{Map, ResourceNode, Terrain};
 use crate::nation::Nation;
+use crate::rare::RareSite;
 use crate::rng::Rng;
 use crate::tech::TechLevels;
 use crate::types::{
-    Age, BuildingKind, Command, EntityId, FactionId, Order, ResourceKind, Resources,
-    TICKS_PER_SECOND, Tick, UnitKind,
+    Age, BuildingKind, Command, EntityId, FactionId, MerchantDeployment, Order, ResourceKind,
+    Resources, TICKS_PER_SECOND, Tick, UnitKind,
 };
 use crate::vision::{Visibility, VisionGrid};
 use crate::wonder::{WONDER_VICTORY_POINTS, WonderKind};
@@ -93,6 +96,7 @@ pub struct World {
     next_id: u32,
     research: BTreeMap<EntityId, VecDeque<ResearchJob>>,
     construction: BTreeMap<EntityId, ConstructionSite>,
+    rare_sites: BTreeMap<EntityId, RareSite>,
 }
 
 impl World {
@@ -124,6 +128,7 @@ impl World {
             next_id,
             research: BTreeMap::new(),
             construction: BTreeMap::new(),
+            rare_sites: BTreeMap::new(),
         };
 
         let starts = starting_positions(DEFAULT_MAP_SIZE, entrants.len());
@@ -147,6 +152,7 @@ impl World {
             );
             world.spawn_starting_base(faction_id, start, nation);
         }
+        world.seed_rares(&starts, &mut rng);
         world.recompute_borders();
         world.recompute_vision();
         world
@@ -264,20 +270,9 @@ impl World {
     }
 
     pub fn population_used(&self, owner: FactionId) -> u16 {
-        let active: u16 = self
-            .units
-            .values()
-            .filter(|u| u.owner == owner)
-            .map(|u| u.kind.spec().pop_cost)
-            .sum();
-        let queued: u16 = self
-            .buildings
-            .values()
-            .filter(|b| b.owner == owner)
-            .flat_map(|b| b.queue.iter())
-            .map(|t| t.kind.spec().pop_cost)
-            .sum();
-        active + queued
+        self.committed_unit_kinds(owner)
+            .map(|kind| kind.spec().pop_cost)
+            .sum()
     }
 
     pub fn wonder_points(&self, owner: FactionId) -> u16 {
@@ -318,6 +313,7 @@ impl World {
         self.step_units();
         self.step_attrition();
         self.cleanup_destroyed();
+        self.step_rare_income();
         self.step_construction();
         self.step_research();
         if self.tick.0.is_multiple_of(4) {
@@ -380,26 +376,8 @@ impl World {
                 kind,
                 tile,
             } => self.start_construction(actor, *builder, *kind, *tile),
-        }
-    }
-
-    fn order_move(&mut self, actor: FactionId, units: &[EntityId], target: Vec2) {
-        let owned: Vec<EntityId> = units
-            .iter()
-            .copied()
-            .filter(|id| self.units.get(id).is_some_and(|u| u.owner == actor))
-            .collect();
-        let cols = (crate::fixed::isqrt_u64(owned.len() as u64) as i32).max(1);
-        let spacing = 750;
-        for (idx, id) in owned.into_iter().enumerate() {
-            let col = (idx as i32) % cols - cols / 2;
-            let row = (idx as i32) / cols - cols / 2;
-            let slot = self.clamp_pos(Vec2::new(
-                target.x + col * spacing,
-                target.y + row * spacing,
-            ));
-            if let Some(u) = self.units.get_mut(&id) {
-                u.order = Order::MoveTo(slot);
+            Command::DeployMerchant { merchant, site } => {
+                self.order_merchant(actor, *merchant, *site)
             }
         }
     }
@@ -499,6 +477,27 @@ impl World {
         }
     }
 
+    fn unit_commitments(&self, owner: FactionId, kind: UnitKind) -> usize {
+        self.committed_unit_kinds(owner)
+            .filter(|&entry| entry == kind)
+            .count()
+    }
+
+    fn committed_unit_kinds(&self, owner: FactionId) -> impl Iterator<Item = UnitKind> {
+        let living = self
+            .units
+            .values()
+            .filter(move |u| u.owner == owner)
+            .map(|u| u.kind);
+        let queued = self
+            .buildings
+            .values()
+            .filter(move |b| b.owner == owner)
+            .flat_map(|b| &b.queue)
+            .map(|order| order.kind);
+        living.chain(queued)
+    }
+
     fn try_train(&mut self, actor: FactionId, building_id: EntityId, kind: UnitKind) {
         let can_train = self
             .buildings
@@ -514,8 +513,14 @@ impl World {
         if self.population_used(actor) + spec.pop_cost > self.population_cap(actor) {
             return;
         }
+        let mut price = spec.cost;
+        if kind == UnitKind::Merchant {
+            let extra = 10 * self.unit_commitments(actor, kind) as i32;
+            price.timber += extra;
+            price.wealth += extra;
+        }
         if let Some(faction) = self.factions.get_mut(&actor)
-            && faction.resources.spend(spec.cost)
+            && faction.resources.spend(price)
         {
             let ticks = ((i32::from(spec.train_ticks) * faction.nation.spec().train_time_pct) / 100)
                 .max(10) as u16;
@@ -549,7 +554,9 @@ impl World {
         kind: BuildingKind,
         tile: (i32, i32),
     ) -> bool {
-        if !self.map.is_passable(tile.0, tile.1) || self.map.owner_at(tile.0, tile.1) != Some(actor)
+        if !self.map.is_passable(tile.0, tile.1)
+            || self.map.owner_at(tile.0, tile.1) != Some(actor)
+            || self.rare_occupies(tile)
         {
             return false;
         }
@@ -665,8 +672,15 @@ impl World {
             Order::Gather(node_id) => self.step_gather(id, &unit, node_id, next_cooldown),
             Order::Attack(target_id) => self.step_attack(id, &unit, target_id, next_cooldown),
             Order::Work(building) => self.step_work(&unit, building),
-            Order::Construct => {}
+            Order::Construct
+            | Order::DeployMerchant {
+                deployment: MerchantDeployment::Trading,
+                ..
+            } => {}
             Order::Trade(route) => self.step_trade(&unit, route),
+            Order::DeployMerchant { site, deployment } => {
+                self.step_merchant(&unit, site, deployment)
+            }
         }
     }
 

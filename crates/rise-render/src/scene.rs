@@ -27,10 +27,10 @@ pub fn faction_color(id: FactionId) -> String {
 
 pub fn terrain_color(terrain: Terrain) -> &'static str {
     match terrain {
-        Terrain::Grass => "#4f7a3d",
-        Terrain::Forest => "#2f5d32",
-        Terrain::Hill => "#7c745c",
-        Terrain::Water => "#255d87",
+        Terrain::Grass => "#688b4d",
+        Terrain::Forest => "#426f43",
+        Terrain::Hill => "#92866a",
+        Terrain::Water => "#34769a",
     }
 }
 

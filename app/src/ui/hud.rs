@@ -11,12 +11,20 @@ use crate::ui::style::{
     BG_PANEL, BG_SECONDARY, TEXT_GOLD, TEXT_MAIN, TEXT_MUTED, button, stat_pill, text_button,
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Deck {
+    Orders,
+    Build,
+    Research,
+}
+
 pub(crate) fn screen(ctrl: Controller) -> impl IntoElement {
+    let deck = signal(Deck::Orders);
     view()
         .flex_1()
         .child(top_bar(ctrl))
-        .child(battlefield(ctrl))
-        .child(bottom_bar(ctrl))
+        .child(battlefield(ctrl, deck))
+        .child(bottom_bar(ctrl, deck))
 }
 
 fn top_bar(ctrl: Controller) -> impl IntoElement {
@@ -33,7 +41,6 @@ fn top_bar(ctrl: Controller) -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .gap_2()
-                .child(tech_strip(ctrl))
                 .child(
                     text(move || {
                         let code = ctrl
@@ -47,13 +54,6 @@ fn top_bar(ctrl: Controller) -> impl IntoElement {
                     .font_weight(FontWeight::BOLD)
                     .text_color(rgb(TEXT_GOLD)),
                 )
-                .child(text_button(
-                    text(move || age_button_label(&ctrl.hud.get())),
-                    true,
-                    move || {
-                        ctrl.dispatch(Action::AdvanceAge);
-                    },
-                ))
                 .child(button("Menu", false, move || {
                     ctrl.dispatch(Action::Leave);
                 })),
@@ -144,7 +144,7 @@ fn tech_strip(ctrl: Controller) -> impl IntoElement {
     row
 }
 
-fn battlefield(ctrl: Controller) -> impl IntoElement {
+fn battlefield(ctrl: Controller, deck: Signal<Deck>) -> impl IntoElement {
     native("rise.viewport")
         .flex_1()
         .on_native_event(move |e: &NativeEvent| match &*e.name {
@@ -152,6 +152,9 @@ fn battlefield(ctrl: Controller) -> impl IntoElement {
                 let x = e.data["x"].as_f64().unwrap_or(0.0) as f32;
                 let y = e.data["y"].as_f64().unwrap_or(0.0) as f32;
                 let button = e.data["button"].as_u64().unwrap_or(0) as u8;
+                if button == 0 {
+                    deck.set(Deck::Orders);
+                }
                 ctrl.dispatch(Action::Click { x, y, button });
             }
             "hover" => {
@@ -160,7 +163,10 @@ fn battlefield(ctrl: Controller) -> impl IntoElement {
                 ctrl.dispatch(Action::Hover { x, y });
             }
             "box_preview" => ctrl.dispatch(Action::BoxPreview(parse_rect(e))),
-            "box_select" => ctrl.dispatch(Action::BoxSelect(parse_rect(e))),
+            "box_select" => {
+                deck.set(Deck::Orders);
+                ctrl.dispatch(Action::BoxSelect(parse_rect(e)));
+            }
             "cancel" => ctrl.dispatch(Action::CancelMode),
             "pan" => {
                 let dx = e.data["dx"].as_f64().unwrap_or(0.0) as f32;
@@ -184,53 +190,93 @@ fn parse_rect(e: &NativeEvent) -> SelectRect {
     }
 }
 
-fn bottom_bar(ctrl: Controller) -> impl IntoElement {
+fn bottom_bar(ctrl: Controller, deck: Signal<Deck>) -> impl IntoElement {
     view()
-        .flex_row()
-        .items_center()
-        .justify_between()
+        .gap_2()
         .px_4()
         .py_2()
         .bg(rgb(BG_PANEL))
         .child(
             view()
-                .gap_1()
+                .flex_row()
+                .items_center()
+                .justify_between()
                 .child(
-                    text(move || {
-                        let h = ctrl.hud.get();
-                        if let Some(winner) = h.winner {
-                            format!("Victory: {winner}")
-                        } else if let Some(choice) = h.build_mode {
-                            placement_label(choice, &h)
-                        } else if let Some((kind, ticks)) = h.construction {
-                            format!(
-                                "{} site: {}s of work left",
-                                kind.spec().label,
-                                ticks.div_ceil(TICKS_PER_SECOND)
-                            )
-                        } else {
-                            format!("Selected: {} ({})", h.selected_label, h.selected_count)
-                        }
-                    })
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(TEXT_MAIN)),
-                )
-                .child(
-                    text("Drag: box-select | Right-click: order/rally | WASD: pan | Wheel: zoom")
-                        .text_xs()
-                        .text_color(rgb(TEXT_MUTED)),
+                    text(move || ctrl.hud.with(field_status))
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(TEXT_GOLD)),
                 )
                 .child(
                     text(move || {
-                        let (built, limit) = ctrl.hud.get().cities;
-                        format!("Cities: {built}/{limit}")
+                        ctrl.hud
+                            .with(|h| format!("Cities: {}/{}", h.cities.0, h.cities.1))
                     })
                     .text_xs()
                     .text_color(rgb(TEXT_MUTED)),
                 ),
         )
-        .child(command_buttons(ctrl))
+        .child(when(
+            move || ctrl.hud.with(|h| h.winner.is_none()),
+            move || command_buttons(ctrl, deck),
+        ))
+}
+
+fn field_status(h: &HudState) -> String {
+    if let Some(winner) = &h.winner {
+        return format!(
+            "{}: {winner}",
+            if h.player_won { "Victory" } else { "Defeat" }
+        );
+    }
+    if let Some(choice) = h.build_mode {
+        return placement_label(choice, h);
+    }
+    if h.hovered_rare.is_some() {
+        return rare_status(h);
+    }
+    if let Some((unit, ticks, count)) = h.production {
+        return format!(
+            "{}  |  Training {}: {}s  |  {} in queue",
+            h.selected_label,
+            unit.era_label(h.age),
+            u32::from(ticks).div_ceil(TICKS_PER_SECOND),
+            count
+        );
+    }
+    if let Some((kind, ticks)) = h.construction {
+        return format!(
+            "Building {}: {}s of work left",
+            kind.spec().label,
+            ticks.div_ceil(TICKS_PER_SECOND)
+        );
+    }
+    match h.selected_count {
+        0 => "Objective: capture the rival cities. Select your City to train a Citizen.".into(),
+        1 => h.selected_label.clone(),
+        n => format!("{n} units selected"),
+    }
+}
+
+fn rare_status(hud: &HudState) -> String {
+    if let Some(kind) = hud.hovered_rare {
+        let spec = kind.spec();
+        let [first, second] = spec.income;
+        return format!(
+            "{}: +10 {first:?}, +10 {second:?}/30s | {}",
+            spec.label,
+            spec.discount.label()
+        );
+    }
+    if hud.connected_rares.is_empty() {
+        return "Rares: select a Merchant and right-click a blue marker".into();
+    }
+    let names: Vec<_> = hud
+        .connected_rares
+        .iter()
+        .map(|kind| kind.spec().label)
+        .collect();
+    format!("Connected: {}", names.join(", "))
 }
 
 fn placement_label(choice: BuildChoice, hud: &HudState) -> String {
@@ -255,8 +301,68 @@ fn train_button(ctrl: Controller, kind: UnitKind) -> impl IntoElement {
     )
 }
 
-fn command_buttons(ctrl: Controller) -> impl IntoElement {
-    let mut units = view().flex_row().gap_2();
+fn command_buttons(ctrl: Controller, deck: Signal<Deck>) -> impl IntoElement {
+    dynamic(move || {
+        let active = deck.get();
+        let mut tabs = view().flex_row().items_center().gap_1();
+        for (mode, label) in [
+            (Deck::Orders, "Orders"),
+            (Deck::Build, "Build"),
+            (Deck::Research, "Research"),
+        ] {
+            tabs = tabs.child(button(label, active == mode, move || {
+                deck.set(mode);
+                ctrl.dispatch(Action::CancelMode);
+            }));
+        }
+        let actions = match active {
+            Deck::Orders => orders(ctrl).into_element(),
+            Deck::Build => build_row(ctrl).into_element(),
+            Deck::Research => view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(tech_strip(ctrl))
+                .child(text_button(
+                    text(move || ctrl.hud.with(age_button_label)),
+                    true,
+                    move || ctrl.dispatch(Action::AdvanceAge),
+                ))
+                .into_element(),
+        };
+        view()
+            .flex_row()
+            .items_center()
+            .gap_4()
+            .child(tabs)
+            .child(actions)
+    })
+}
+
+fn build_row(ctrl: Controller) -> impl IntoElement {
+    let mut row = view().flex_row().items_center().gap_1();
+    for kind in [
+        BuildingKind::Farm,
+        BuildingKind::Woodcutter,
+        BuildingKind::Mine,
+        BuildingKind::Barracks,
+        BuildingKind::Library,
+        BuildingKind::City,
+        BuildingKind::Market,
+    ] {
+        row = row.child(button(kind.spec().label, false, move || {
+            ctrl.dispatch(Action::StartBuild(BuildChoice::Building(kind)))
+        }));
+    }
+    row.child(button("Pyramids", false, move || {
+        ctrl.dispatch(Action::StartBuild(BuildChoice::Wonder(
+            WonderKind::Pyramids,
+        )))
+    }))
+}
+
+fn orders(ctrl: Controller) -> impl IntoElement {
+    let mut row = view().flex_row().items_center().gap_1();
     for kind in [
         UnitKind::Citizen,
         UnitKind::Scout,
@@ -266,27 +372,40 @@ fn command_buttons(ctrl: Controller) -> impl IntoElement {
         UnitKind::Siege,
         UnitKind::SupplyWagon,
         UnitKind::Caravan,
+        UnitKind::Merchant,
     ] {
-        units = units.child(train_button(ctrl, kind));
+        row = row.child(when(
+            move || {
+                ctrl.hud
+                    .with(|h| h.selected_building.is_some_and(|b| b.can_train(kind)))
+            },
+            move || train_button(ctrl, kind),
+        ));
     }
-    let mut buildings = view().flex_row().gap_2();
-    for (label, choice) in [
-        ("Build City", BuildChoice::Building(BuildingKind::City)),
-        ("Build Market", BuildChoice::Building(BuildingKind::Market)),
-        ("Build Farm", BuildChoice::Building(BuildingKind::Farm)),
-        (
-            "Build Barracks",
-            BuildChoice::Building(BuildingKind::Barracks),
-        ),
-        (
-            "Build Library",
-            BuildChoice::Building(BuildingKind::Library),
-        ),
-        ("Build Pyramids", BuildChoice::Wonder(WonderKind::Pyramids)),
-    ] {
-        buildings = buildings.child(button(label, false, move || {
-            ctrl.dispatch(Action::StartBuild(choice))
-        }));
+    row.child(
+        text(move || ctrl.hud.with(order_hint))
+            .text_xs()
+            .text_color(rgb(TEXT_MUTED)),
+    )
+}
+
+fn order_hint(h: &HudState) -> String {
+    if h.hovered_rare.is_none()
+        && (!h.connected_rares.is_empty() || h.selected_building == Some(BuildingKind::Market))
+    {
+        return rare_status(h);
     }
-    view().gap_1().child(units).child(buildings)
+    match h.selected_building {
+        Some(BuildingKind::City | BuildingKind::Barracks) => {
+            "Right-click ground to set a rally flag."
+        }
+        Some(BuildingKind::Library) => "Open Research to improve your nation or advance an age.",
+        Some(BuildingKind::Farm | BuildingKind::Woodcutter) => "Click again to select a worker.",
+        Some(BuildingKind::Mine | BuildingKind::Wonder | BuildingKind::Market) => {
+            "Choose Build to expand your town."
+        }
+        None if h.selected_count == 0 => "Drag to select units. WASD to pan; wheel to zoom.",
+        None => "Right-click to move, work or attack. Use Build to place a structure.",
+    }
+    .into()
 }

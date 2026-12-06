@@ -6,11 +6,11 @@ use rise_core::{BuildingKind, ResourceKind, UnitKind};
 
 use crate::mesh::{Mesh, MeshError, Rgb, SurfacePaint, Vec3, load_glb};
 
-const STONE: SurfacePaint = SurfacePaint::Fixed(Rgb::new(196, 188, 174));
-const STONE_DARK: SurfacePaint = SurfacePaint::Fixed(Rgb::new(136, 130, 120));
-const WOOD: SurfacePaint = SurfacePaint::Fixed(Rgb::new(150, 104, 62));
-const ROOF_GOLD: SurfacePaint = SurfacePaint::Fixed(Rgb::new(212, 162, 76));
-const FOLIAGE: SurfacePaint = SurfacePaint::Fixed(Rgb::new(46, 114, 58));
+const STONE: SurfacePaint = SurfacePaint::Fixed(Rgb::new(204, 195, 174));
+const STONE_DARK: SurfacePaint = SurfacePaint::Fixed(Rgb::new(119, 124, 119));
+const WOOD: SurfacePaint = SurfacePaint::Fixed(Rgb::new(151, 101, 57));
+const ROOF_GOLD: SurfacePaint = SurfacePaint::Fixed(Rgb::new(218, 164, 74));
+const FOLIAGE: SurfacePaint = SurfacePaint::Fixed(Rgb::new(49, 119, 65));
 const WHEAT: SurfacePaint = SurfacePaint::Fixed(Rgb::new(224, 190, 74));
 const ORE: SurfacePaint = SurfacePaint::Fixed(Rgb::new(132, 148, 168));
 const SKIN: SurfacePaint = SurfacePaint::Fixed(Rgb::new(226, 184, 152));
@@ -21,6 +21,7 @@ pub enum MeshKey {
     Building(BuildingKind),
     Unit(UnitKind),
     Resource(ResourceKind),
+    TradePost,
 }
 
 #[derive(Clone, Debug)]
@@ -49,6 +50,8 @@ impl Default for MeshLibrary {
             Unit(UnitKind::SupplyWagon),
             Unit(UnitKind::Scout),
             Unit(UnitKind::Caravan),
+            Unit(UnitKind::Merchant),
+            MeshKey::TradePost,
             Resource(ResourceKind::Food),
             Resource(ResourceKind::Timber),
             Resource(ResourceKind::Metal),
@@ -89,29 +92,32 @@ fn building_mesh(kind: BuildingKind) -> Mesh {
     let (walls, roofs): (&[Wall], &[Roof]) = match kind {
         BuildingKind::City => return settlement::city(),
         BuildingKind::Barracks => (
-            &[(0.52, 0.0, 0.65, 0.45, STONE_DARK)],
-            &[(0.65, 0.56, 0.35, TEAM)],
+            &[(0.62, 0.0, 0.66, 0.5, STONE_DARK)],
+            &[(0.66, 0.62, 0.42, TEAM)],
         ),
         BuildingKind::Farm => return settlement::farm(),
         BuildingKind::Woodcutter => (
-            &[(0.42, 0.0, 0.48, 0.42, WOOD)],
-            &[(0.48, 0.46, 0.28, TEAM)],
+            &[
+                (0.52, 0.0, 0.52, 0.48, WOOD),
+                (0.12, 0.52, 0.9, 0.12, STONE_DARK),
+            ],
+            &[(0.5, 0.55, 0.32, TEAM)],
         ),
         BuildingKind::Mine => (
-            &[(0.48, 0.0, 0.52, 0.42, ORE), (0.2, 0.52, 0.78, 0.2, TEAM)],
+            &[(0.56, 0.0, 0.55, 0.48, ORE), (0.22, 0.55, 0.82, 0.2, TEAM)],
             &[],
         ),
         BuildingKind::Library => return settlement::library(),
         BuildingKind::Wonder => (
-            &[(0.72, 0.0, 0.16, 0.72, STONE)],
-            &[(0.16, 0.68, 1.45, ROOF_GOLD), (1.4, 0.2, 0.3, TEAM)],
+            &[(0.78, 0.0, 0.18, 0.72, STONE)],
+            &[(0.18, 0.76, 1.55, ROOF_GOLD), (1.5, 0.24, 0.34, TEAM)],
         ),
         BuildingKind::Market => (
             &[
-                (0.58, 0.0, 0.15, 0.48, STONE),
-                (0.45, 0.15, 0.44, 0.32, WOOD),
+                (0.62, 0.0, 0.16, 0.52, STONE),
+                (0.48, 0.16, 0.5, 0.34, WOOD),
             ],
-            &[(0.44, 0.5, 0.28, TEAM)],
+            &[(0.5, 0.52, 0.32, TEAM)],
         ),
     };
     let mut mesh = Mesh::default();
@@ -124,17 +130,32 @@ fn building_mesh(kind: BuildingKind) -> Mesh {
     mesh
 }
 
+fn person(
+    mesh: &mut Mesh,
+    torso_half: f32,
+    torso_height: f32,
+    head_half: f32,
+    head_top: f32,
+    head_paint: SurfacePaint,
+) {
+    cube(mesh, torso_half, 0.0, torso_height, torso_half, TEAM);
+    cube(
+        mesh,
+        head_half,
+        torso_height,
+        head_top,
+        head_half,
+        head_paint,
+    );
+}
+
 fn procedural_mesh(key: MeshKey) -> Mesh {
     let mut m = Mesh::default();
     match key {
         MeshKey::Building(kind) => return building_mesh(kind),
-        MeshKey::Unit(UnitKind::Citizen) => {
-            cube(&mut m, 0.14, 0.0, 0.42, 0.14, TEAM);
-            cube(&mut m, 0.1, 0.42, 0.62, 0.1, SKIN);
-        }
+        MeshKey::Unit(UnitKind::Citizen) => person(&mut m, 0.14, 0.42, 0.1, 0.62, SKIN),
         MeshKey::Unit(UnitKind::Hoplite) => {
-            cube(&mut m, 0.16, 0.0, 0.48, 0.16, TEAM);
-            cube(&mut m, 0.11, 0.48, 0.68, 0.11, STONE);
+            person(&mut m, 0.16, 0.48, 0.11, 0.68, STONE);
             m.add_box(
                 Vec3::new(0.16, 0.12, -0.06),
                 Vec3::new(0.24, 0.52, 0.14),
@@ -161,8 +182,7 @@ fn procedural_mesh(key: MeshKey) -> Mesh {
             m.add_pyramid(Vec3::new(0.0, 0.56, 0.0), 0.26, 0.16, TEAM);
         }
         MeshKey::Unit(UnitKind::Scout) => {
-            cube(&mut m, 0.12, 0.0, 0.42, 0.12, TEAM);
-            cube(&mut m, 0.09, 0.42, 0.61, 0.09, SKIN);
+            person(&mut m, 0.12, 0.42, 0.09, 0.61, SKIN);
             m.add_box(
                 Vec3::new(0.12, 0.0, -0.04),
                 Vec3::new(0.17, 0.73, 0.02),
@@ -174,6 +194,14 @@ fn procedural_mesh(key: MeshKey) -> Mesh {
             cube(&mut m, 0.19, 0.22, 0.43, 0.15, WHEAT);
             m.add_pyramid(Vec3::new(0.0, 0.43, 0.0), 0.21, 0.16, TEAM);
         }
+        MeshKey::Unit(UnitKind::Merchant) => {
+            person(&mut m, 0.11, 0.45, 0.1, 0.61, SKIN);
+            cube(&mut m, 0.17, 0.12, 0.36, 0.19, WHEAT);
+        }
+        MeshKey::TradePost => {
+            cube(&mut m, 0.29, 0.0, 0.29, 0.29, WOOD);
+            m.add_pyramid(Vec3::new(0.0, 0.29, 0.0), 0.34, 0.29, TEAM);
+        }
         MeshKey::Resource(kind) => return resource_mesh(kind),
     }
     m
@@ -183,14 +211,20 @@ fn resource_mesh(kind: ResourceKind) -> Mesh {
     let mut m = Mesh::default();
     match kind {
         ResourceKind::Timber => {
-            cube(&mut m, 0.08, 0.0, 0.3, 0.08, WOOD);
-            m.add_pyramid(Vec3::new(0.0, 0.28, 0.0), 0.32, 0.62, FOLIAGE);
+            cube(&mut m, 0.09, 0.0, 0.34, 0.09, WOOD);
+            m.add_pyramid(Vec3::new(0.0, 0.3, 0.0), 0.42, 0.76, FOLIAGE);
         }
         ResourceKind::Metal | ResourceKind::Oil => {
-            m.add_pyramid(Vec3::new(0.0, 0.0, 0.0), 0.36, 0.42, ORE);
+            m.add_pyramid(Vec3::new(0.0, 0.0, 0.0), 0.42, 0.5, ORE);
+            m.add_pyramid(Vec3::new(0.2, 0.0, 0.12), 0.2, 0.3, STONE_DARK);
         }
         ResourceKind::Food | ResourceKind::Wealth | ResourceKind::Knowledge => {
-            cube(&mut m, 0.34, 0.0, 0.2, 0.34, WHEAT);
+            m.add_box(
+                Vec3::new(-0.35, 0.0, -0.26),
+                Vec3::new(0.35, 0.22, 0.26),
+                WHEAT,
+            );
+            m.add_pyramid(Vec3::new(0.0, 0.22, 0.0), 0.26, 0.28, ROOF_GOLD);
         }
     }
     m

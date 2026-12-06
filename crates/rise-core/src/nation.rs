@@ -124,15 +124,7 @@ impl Nation {
     }
 
     pub fn scale_research_cost(self, cost: Resources) -> Resources {
-        let pct = self.spec().research_cost_pct;
-        Resources::new(
-            (cost.food * pct) / 100,
-            (cost.timber * pct) / 100,
-            (cost.metal * pct) / 100,
-            (cost.wealth * pct) / 100,
-            (cost.knowledge * pct) / 100,
-            (cost.oil * pct) / 100,
-        )
+        cost.scaled_percent(self.spec().research_cost_pct)
     }
 
     pub const fn resource_yield_pct(self, kind: ResourceKind) -> i32 {

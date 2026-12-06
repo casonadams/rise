@@ -1,6 +1,9 @@
+mod ground;
+mod orders;
+
 use std::f64::consts::TAU;
 
-use rise_core::{BuildingKind, EntityId, FactionId, Visibility, World};
+use rise_core::{EntityId, FactionId, MerchantDeployment, UnitKind, Visibility, World};
 use wasm_bindgen::JsCast;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
@@ -12,7 +15,8 @@ use crate::scene::{
     terrain_color,
 };
 
-const SUN_DIR: Vec3 = Vec3::new(0.45, 0.85, 0.25);
+const SUN_DIR: Vec3 = Vec3::new(-0.35, 0.86, 0.48);
+const RARE_MARKER: &str = "#7dd3fc";
 
 pub struct Canvas2dRenderer {
     canvas: HtmlCanvasElement,
@@ -68,7 +72,7 @@ impl Canvas2dRenderer {
         );
 
         self.draw_tiles(world, overlay.viewer, cam);
-        ctx.set_fill_style_str("rgba(246,195,91,0.55)");
+        self.draw_destinations(world, cam, selected, overlay.viewer);
         let (hw, hh) = cam.tile_half_size();
         for (_, (x, y), _) in world.construction_sites(overlay.viewer) {
             let (sx, sy) = cam.tile_to_screen(x as f32 + 0.5, y as f32 + 0.5);
@@ -78,8 +82,9 @@ impl Canvas2dRenderer {
 
         let scene = FrameScene::build(world, overlay.viewer, cam, selected);
         self.draw_nodes(&scene, cam);
+        self.draw_rare_markers(world, overlay.viewer, cam);
         self.draw_buildings(&scene, cam);
-        self.draw_units(&scene, cam);
+        self.draw_units(world, &scene, cam);
         if let Some(ghost) = overlay.placement {
             self.draw_placement_ghost(ghost, cam);
         }
@@ -106,7 +111,7 @@ impl Canvas2dRenderer {
                 self.draw_single_tile(
                     world,
                     viewer,
-                    TileStamp {
+                    &TileStamp {
                         x,
                         y,
                         sx,
@@ -120,7 +125,7 @@ impl Canvas2dRenderer {
         }
     }
 
-    fn draw_single_tile(&self, world: &World, viewer: FactionId, tile: TileStamp) {
+    fn draw_single_tile(&self, world: &World, viewer: FactionId, tile: &TileStamp) {
         let vis = world.visibility_at(viewer, tile.x, tile.y);
         let ctx = &self.ctx;
         trace_diamond(ctx, tile.sx, tile.sy, tile.hw, tile.hh);
@@ -129,17 +134,50 @@ impl Canvas2dRenderer {
             ctx.fill();
             return;
         }
-        ctx.set_fill_style_str(terrain_color(world.map.terrain_at(tile.x, tile.y)));
+        let terrain = world.map.terrain_at(tile.x, tile.y);
+        ctx.set_fill_style_str(terrain_color(terrain));
         ctx.fill();
+        ground::detail(ctx, tile, terrain);
         if vis == Visibility::Explored {
+            trace_diamond(ctx, tile.sx, tile.sy, tile.hw, tile.hh);
             ctx.set_fill_style_str("rgba(11,19,29,0.45)");
             ctx.fill();
+        } else if let Some(owner) = world.map.owner_at(tile.x, tile.y) {
+            self.draw_border(world, owner, tile);
         }
-        if let Some(owner) = world.map.owner_at(tile.x, tile.y)
-            && is_border_edge(world, tile.x, tile.y, owner)
-        {
+    }
+
+    fn draw_border(&self, world: &World, owner: FactionId, tile: &TileStamp) {
+        let ctx = &self.ctx;
+        let TileStamp {
+            x,
+            y,
+            sx,
+            sy,
+            hw,
+            hh,
+            zoom,
+        } = *tile;
+        let mut has_edge = false;
+        for (nx, ny, ax, ay, bx, by) in [
+            (x + 1, y, hw, 0.0, 0.0, hh),
+            (x, y + 1, 0.0, hh, -hw, 0.0),
+            (x - 1, y, -hw, 0.0, 0.0, -hh),
+            (x, y - 1, 0.0, -hh, hw, 0.0),
+        ] {
+            if world.map.owner_at(nx, ny) == Some(owner) {
+                continue;
+            }
+            if !has_edge {
+                ctx.begin_path();
+                has_edge = true;
+            }
+            ctx.move_to(f64::from(sx + ax), f64::from(sy + ay));
+            ctx.line_to(f64::from(sx + bx), f64::from(sy + by));
+        }
+        if has_edge {
             ctx.set_stroke_style_str(&faction_color(owner));
-            ctx.set_line_width(f64::from((2.0 * tile.zoom).max(1.0)));
+            ctx.set_line_width(f64::from((2.0 * zoom).max(1.0)));
             ctx.stroke();
         }
     }
@@ -152,35 +190,57 @@ impl Canvas2dRenderer {
         }
     }
 
+    fn draw_rare_markers(&self, world: &World, viewer: FactionId, cam: &IsoCamera) {
+        let ctx = &self.ctx;
+        ctx.set_fill_style_str(RARE_MARKER);
+        ctx.set_stroke_style_str("#082f49");
+        ctx.set_line_width(1.5);
+        let (hw, hh) = cam.tile_half_size();
+        for site in world.discovered_rares(viewer) {
+            let (x, y) = cam.world_to_screen(site.pos);
+            trace_diamond(ctx, x, y, hw * 0.35, hh * 0.65);
+            ctx.fill();
+            ctx.stroke();
+        }
+    }
+
     fn draw_buildings(&self, scene: &FrameScene, cam: &IsoCamera) {
         for b in &scene.buildings {
+            let footprint = b.kind.spec().footprint as f32 * cam.zoom;
             if b.selected {
-                let r = if b.kind == BuildingKind::City {
-                    22.0
-                } else {
-                    15.0
-                } * cam.zoom;
-                self.draw_selection_ring(b.sx, b.sy, r);
+                self.draw_selection_ring(b.sx, b.sy, 7.5 * footprint);
             }
             if let Some(mesh) = self.meshes.get(MeshKey::Building(b.kind)) {
                 let tint = faction_rgb(b.owner);
                 self.draw_mesh(mesh, b.tile_x, b.tile_y, Some(tint), cam);
             }
-            let bar_w = if b.kind == BuildingKind::City {
-                32.0
-            } else {
-                22.0
-            } * cam.zoom;
-            draw_hp_bar(&self.ctx, b.sx, b.sy - 32.0 * cam.zoom, bar_w, b.hp_ratio);
+            if b.selected || b.hp_ratio < 1.0 {
+                draw_hp_bar(
+                    &self.ctx,
+                    b.sx,
+                    b.sy + 15.0 * cam.zoom,
+                    11.0 * footprint,
+                    b.hp_ratio,
+                );
+            }
         }
     }
 
-    fn draw_units(&self, scene: &FrameScene, cam: &IsoCamera) {
+    fn draw_units(&self, world: &World, scene: &FrameScene, cam: &IsoCamera) {
         for u in &scene.units {
             if u.selected {
                 self.draw_selection_ring(u.sx, u.sy, 9.0 * cam.zoom);
             }
-            if let Some(mesh) = self.meshes.get(MeshKey::Unit(u.kind)) {
+            let key = if u.kind == UnitKind::Merchant
+                && world
+                    .merchant_assignment(u.id)
+                    .is_some_and(|(_, stage)| stage == MerchantDeployment::Trading)
+            {
+                MeshKey::TradePost
+            } else {
+                MeshKey::Unit(u.kind)
+            };
+            if let Some(mesh) = self.meshes.get(key) {
                 let tint = faction_rgb(u.owner);
                 self.draw_mesh(mesh, u.tile_x, u.tile_y, Some(tint), cam);
             }
@@ -273,6 +333,16 @@ impl Canvas2dRenderer {
                     cell_h.ceil(),
                 );
             }
+        }
+        ctx.set_fill_style_str(RARE_MARKER);
+        for site in world.discovered_rares(viewer) {
+            let (x, y) = site.pos.to_tile();
+            ctx.fill_rect(
+                ox + f64::from(x) * cell_w,
+                oy + f64::from(y) * cell_h,
+                4.0,
+                4.0,
+            );
         }
 
         let cx = ox + f64::from(cam.center_x) * cell_w;
@@ -373,12 +443,6 @@ fn trace_diamond(ctx: &CanvasRenderingContext2d, sx: f32, sy: f32, hw: f32, hh: 
     ctx.line_to(f64::from(sx), f64::from(sy + hh));
     ctx.line_to(f64::from(sx - hw), f64::from(sy));
     ctx.close_path();
-}
-
-fn is_border_edge(world: &World, x: i32, y: i32, owner: FactionId) -> bool {
-    [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)]
-        .into_iter()
-        .any(|(nx, ny)| world.map.owner_at(nx, ny) != Some(owner))
 }
 
 fn draw_hp_bar(ctx: &CanvasRenderingContext2d, cx: f32, y: f32, width: f32, ratio: f32) {

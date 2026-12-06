@@ -7,6 +7,8 @@ use nsh_core::prelude::*;
 use rise_core::{Command, Nation, TICKS_PER_SECOND, TechTrack, UnitKind};
 use rise_net::{RoomCode, SeatInfo};
 use rise_render::SelectRect;
+#[cfg(target_arch = "wasm32")]
+use rise_render::canvas2d::Canvas2dRenderer;
 
 use crate::match_state::{BuildChoice, HudState, MatchState};
 use crate::net_session::{NetUpdate, SessionMode, bind_guest, bind_host};
@@ -76,12 +78,16 @@ impl Controller {
 struct Runtime {
     session: SessionMode,
     match_state: Option<MatchState>,
+    #[cfg(target_arch = "wasm32")]
+    renderer: Option<Canvas2dRenderer>,
 }
 
 async fn run_loop(ctrl: Controller, rx: Receiver<Action>) {
     let rt = Rc::new(RefCell::new(Runtime {
         session: SessionMode::Solo,
         match_state: None,
+        #[cfg(target_arch = "wasm32")]
+        renderer: None,
     }));
     let tick_ms = 1000 / u64::from(TICKS_PER_SECOND);
     let mut step_counter = 0u64;
@@ -102,6 +108,7 @@ fn poll_network(ctrl: Controller, rt: &Rc<RefCell<Runtime>>) {
         let Runtime {
             session,
             match_state,
+            ..
         } = &mut *guard;
         session.poll(match_state.as_ref())
     };
@@ -111,12 +118,9 @@ fn poll_network(ctrl: Controller, rt: &Rc<RefCell<Runtime>>) {
 fn advance_simulation(ctrl: Controller, rt: &Rc<RefCell<Runtime>>, step_counter: &mut u64) {
     let mut updates = Vec::new();
     {
-        let mut guard = rt.borrow_mut();
-        let Runtime {
-            session,
-            match_state,
-        } = &mut *guard;
-        let Some(m) = match_state.as_mut() else {
+        let runtime = &mut *rt.borrow_mut();
+        let session = &mut runtime.session;
+        let Some(m) = runtime.match_state.as_mut() else {
             return;
         };
         if matches!(session, SessionMode::Solo) {
@@ -132,7 +136,8 @@ fn advance_simulation(ctrl: Controller, rt: &Rc<RefCell<Runtime>>, step_counter:
             }
             m.tick_lockstep();
         }
-        render_web(m);
+        #[cfg(target_arch = "wasm32")]
+        render_web(m, &mut runtime.renderer);
         *step_counter += 1;
         if (*step_counter).is_multiple_of(4) {
             ctrl.hud.set(m.hud());
@@ -266,6 +271,10 @@ fn reset_to_home(ctrl: Controller, rt: &Rc<RefCell<Runtime>>, notice: Option<Str
     let mut guard = rt.borrow_mut();
     guard.session = SessionMode::Solo;
     guard.match_state = None;
+    #[cfg(target_arch = "wasm32")]
+    {
+        guard.renderer = None;
+    }
     ctrl.room_code.set(None);
     ctrl.is_host.set(false);
     ctrl.seats.set(Vec::new());
@@ -312,14 +321,13 @@ fn apply_match_action(ctrl: Controller, m: &mut MatchState, action: &Action) {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn render_web(state: &mut MatchState) {
-    use rise_render::canvas2d::Canvas2dRenderer;
-    if let Some(renderer) = Canvas2dRenderer::attach("rise-viewport") {
+fn render_web(state: &mut MatchState, renderer: &mut Option<Canvas2dRenderer>) {
+    if renderer.is_none() {
+        *renderer = Canvas2dRenderer::attach("rise-viewport");
+    }
+    if let Some(renderer) = renderer {
         renderer.sync_size(&mut state.camera);
         let overlay = state.overlay();
         renderer.render(&state.world, &state.camera, &state.selected, overlay);
     }
 }
-
-#[cfg(not(target_arch = "wasm32"))]
-fn render_web(_state: &mut MatchState) {}

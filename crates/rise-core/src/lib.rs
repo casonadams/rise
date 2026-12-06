@@ -2,6 +2,7 @@ pub mod ai;
 pub mod fixed;
 pub mod map;
 pub mod nation;
+mod rare;
 pub mod rng;
 pub mod sim;
 pub mod tech;
@@ -12,12 +13,13 @@ pub mod wonder;
 pub use fixed::{FIXED_SCALE, Vec2};
 pub use map::{Map, ResourceNode, Terrain};
 pub use nation::{Nation, NationSpec};
+pub use rare::{RareDiscount, RareKind, RareSite, RareSpec};
 pub use rng::Rng;
 pub use sim::{Building, Faction, ResearchProject, TrainOrder, World};
 pub use tech::{MAX_TECH_LEVEL, TechLevels, TechTrack};
 pub use types::{
-    Age, BuildingKind, BuildingSpec, Command, EntityId, FactionId, Order, ResourceKind, Resources,
-    TICKS_PER_SECOND, Tick, UnitKind, UnitSpec,
+    Age, BuildingKind, BuildingSpec, Command, EntityId, FactionId, MerchantDeployment, Order,
+    ResourceKind, Resources, TICKS_PER_SECOND, Tick, UnitKind, UnitSpec,
 };
 pub use vision::{Visibility, VisionGrid};
 pub use wonder::{WONDER_VICTORY_POINTS, WonderKind, WonderSpec};

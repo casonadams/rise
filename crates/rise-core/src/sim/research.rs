@@ -63,6 +63,7 @@ impl World {
         else {
             return;
         };
+        let discount = self.rare_discount(actor, project);
         let Some(faction) = self.factions.get_mut(&actor) else {
             return;
         };
@@ -79,9 +80,12 @@ impl World {
                 .map(|cost| faction.tech.discount(cost)),
         };
         if let Some(cost) = cost
-            && faction
-                .resources
-                .spend(faction.nation.scale_research_cost(cost))
+            && faction.resources.spend(
+                faction
+                    .nation
+                    .scale_research_cost(cost)
+                    .scaled_percent(100 - discount),
+            )
         {
             self.research
                 .entry(library.id)

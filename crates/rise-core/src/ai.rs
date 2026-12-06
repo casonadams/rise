@@ -1,8 +1,10 @@
+mod campaign;
+
 use crate::sim::{Faction, World};
 use crate::types::{BuildingKind, Command, FactionId, Order, UnitKind};
 
 pub fn decide_commands(world: &World, faction: FactionId) -> Vec<Command> {
-    if !world.tick.0.is_multiple_of(40) {
+    if world.winner.is_some() || !world.tick.0.is_multiple_of(40) {
         return Vec::new();
     }
     let Some(state) = world.factions.get(&faction) else {
@@ -20,7 +22,7 @@ pub fn decide_commands(world: &World, faction: FactionId) -> Vec<Command> {
     if let Some(cmd) = maybe_train_hoplite(world, faction, state) {
         commands.push(cmd);
     }
-    if let Some(cmd) = maybe_launch_attack(world, faction) {
+    if let Some(cmd) = campaign::expedition(world, faction) {
         commands.push(cmd);
     }
     commands
@@ -34,7 +36,15 @@ fn assign_idle_citizens(world: &World, faction: FactionId, commands: &mut Vec<Co
         .map(|u| (u.id, u.pos));
 
     for (cid, pos) in idle_citizens {
-        if let Some(nearest) = world.nodes.values().min_by_key(|n| pos.distance_sq(n.pos)) {
+        if let Some(nearest) = world
+            .nodes
+            .values()
+            .filter(|n| {
+                let (x, y) = n.pos.to_tile();
+                world.visibility_at(faction, x, y) != crate::Visibility::Unexplored
+            })
+            .min_by_key(|n| pos.distance_sq(n.pos))
+        {
             commands.push(Command::Gather {
                 units: vec![cid],
                 node: nearest.id,
@@ -79,26 +89,5 @@ fn maybe_train_hoplite(world: &World, faction: FactionId, state: &Faction) -> Op
     Some(Command::Train {
         building: barracks.id,
         kind: UnitKind::Hoplite,
-    })
-}
-
-fn maybe_launch_attack(world: &World, faction: FactionId) -> Option<Command> {
-    let army: Vec<_> = world
-        .units
-        .values()
-        .filter(|u| u.owner == faction && u.kind.is_combatant() && u.order == Order::Idle)
-        .map(|u| u.id)
-        .collect();
-    if army.len() < 3 {
-        return None;
-    }
-    let target = world
-        .buildings
-        .values()
-        .find(|b| b.owner != faction)
-        .map(|b| b.id)?;
-    Some(Command::Attack {
-        units: army,
-        target,
     })
 }

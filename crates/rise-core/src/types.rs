@@ -145,6 +145,17 @@ impl Resources {
         true
     }
 
+    pub(crate) const fn scaled_percent(self, pct: i32) -> Self {
+        Self::new(
+            self.food * pct / 100,
+            self.timber * pct / 100,
+            self.metal * pct / 100,
+            self.wealth * pct / 100,
+            self.knowledge * pct / 100,
+            self.oil * pct / 100,
+        )
+    }
+
     pub fn add_kind(&mut self, kind: ResourceKind, amount: i32) {
         match kind {
             ResourceKind::Food => self.food += amount,
@@ -167,6 +178,7 @@ pub enum UnitKind {
     SupplyWagon,
     Scout,
     Caravan,
+    Merchant,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -184,7 +196,7 @@ pub struct UnitSpec {
     pub vision_radius: i32,
 }
 
-const UNIT_SPECS: [UnitSpec; 8] = [
+const UNIT_SPECS: [UnitSpec; 9] = [
     UnitSpec {
         label: "Citizen",
         cost: Resources::new(50, 0, 0, 0, 0, 0),
@@ -289,6 +301,19 @@ const UNIT_SPECS: [UnitSpec; 8] = [
         pop_cost: 1,
         vision_radius: 3,
     },
+    UnitSpec {
+        label: "Merchant",
+        cost: Resources::new(0, 30, 0, 10, 0, 0),
+        max_hp: 90,
+        attack: 0,
+        building_damage_pct: 0,
+        range: 0,
+        speed_per_tick: 90,
+        cooldown_ticks: 0,
+        train_ticks: 208,
+        pop_cost: 1,
+        vision_radius: 3,
+    },
 ];
 
 impl UnitKind {
@@ -299,7 +324,7 @@ impl UnitKind {
     pub const fn is_combatant(self) -> bool {
         !matches!(
             self,
-            Self::Citizen | Self::SupplyWagon | Self::Scout | Self::Caravan
+            Self::Citizen | Self::SupplyWagon | Self::Scout | Self::Caravan | Self::Merchant
         )
     }
 
@@ -316,7 +341,8 @@ impl UnitKind {
                 | Self::Siege
                 | Self::SupplyWagon
                 | Self::Scout
-                | Self::Caravan,
+                | Self::Caravan
+                | Self::Merchant,
                 Self::Citizen
                 | Self::Hoplite
                 | Self::Slinger
@@ -324,13 +350,14 @@ impl UnitKind {
                 | Self::Siege
                 | Self::SupplyWagon
                 | Self::Scout
-                | Self::Caravan,
+                | Self::Caravan
+                | Self::Merchant,
             ) => 100,
         }
     }
 
     pub const fn era_label(self, age: Age) -> &'static str {
-        const ERA_LABELS: [[&str; 8]; 8] = [
+        const ERA_LABELS: [[&str; 8]; 9] = [
             [
                 "Citizen", "Citizen", "Citizen", "Citizen", "Citizen", "Citizen", "Citizen",
                 "Citizen",
@@ -387,6 +414,7 @@ impl UnitKind {
             ],
             ["Scout"; 8],
             ["Caravan"; 8],
+            ["Merchant"; 8],
         ];
         ERA_LABELS[self as usize][age as usize]
     }
@@ -525,7 +553,7 @@ impl BuildingKind {
         matches!(
             (self, unit),
             (Self::City, UnitKind::Citizen)
-                | (Self::Market, UnitKind::Caravan)
+                | (Self::Market, UnitKind::Caravan | UnitKind::Merchant)
                 | (
                     Self::Barracks,
                     UnitKind::Hoplite
@@ -556,6 +584,13 @@ pub enum TradeLeg {
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MerchantDeployment {
+    Approaching,
+    SettingUp(u16),
+    Trading,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Order {
     Idle,
     MoveTo(Vec2),
@@ -564,6 +599,10 @@ pub enum Order {
     Work(EntityId),
     Construct,
     Trade(TradeRoute),
+    DeployMerchant {
+        site: EntityId,
+        deployment: MerchantDeployment,
+    },
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -606,6 +645,10 @@ pub enum Command {
         builder: EntityId,
         kind: BuildingKind,
         tile: (i32, i32),
+    },
+    DeployMerchant {
+        merchant: EntityId,
+        site: EntityId,
     },
 }
 

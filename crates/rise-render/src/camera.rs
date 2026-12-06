@@ -19,7 +19,7 @@ impl IsoCamera {
         Self {
             center_x: 10.0,
             center_y: 10.0,
-            zoom: 1.0,
+            zoom: 1.18,
             viewport_w,
             viewport_h,
         }

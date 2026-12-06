@@ -79,14 +79,7 @@ impl TechLevels {
 
     pub fn discount(self, cost: Resources) -> Resources {
         let pct = (100 - i32::from(self.science) * 8).max(44);
-        Resources::new(
-            (cost.food * pct) / 100,
-            (cost.timber * pct) / 100,
-            (cost.metal * pct) / 100,
-            (cost.wealth * pct) / 100,
-            (cost.knowledge * pct) / 100,
-            (cost.oil * pct) / 100,
-        )
+        cost.scaled_percent(pct)
     }
 
     pub fn increment(&mut self, track: TechTrack) -> bool {

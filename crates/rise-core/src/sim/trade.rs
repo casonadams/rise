@@ -10,19 +10,7 @@ impl World {
         let cities = self.city_count(owner);
         let pairs = cities * cities.saturating_sub(1) / 2;
         let limit = 1 + usize::from(self.factions[&owner].tech.commerce);
-        let living = self
-            .units
-            .values()
-            .filter(|unit| unit.owner == owner && unit.kind == UnitKind::Caravan)
-            .count();
-        let queued = self
-            .buildings
-            .values()
-            .filter(|b| b.owner == owner && b.kind == BuildingKind::Market)
-            .flat_map(|b| &b.queue)
-            .filter(|order| order.kind == UnitKind::Caravan)
-            .count();
-        living + queued < pairs.min(limit)
+        self.unit_commitments(owner, UnitKind::Caravan) < pairs.min(limit)
     }
 
     pub(super) fn start_trade(&mut self, unit: &Unit) {
