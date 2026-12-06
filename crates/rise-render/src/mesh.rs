@@ -110,6 +110,19 @@ pub struct Mesh {
     pub triangles: Vec<Triangle>,
 }
 
+pub(crate) fn horizontal_corners(
+    [left, right]: [f32; 2],
+    y: f32,
+    [back, front]: [f32; 2],
+) -> [Vec3; 4] {
+    [
+        Vec3::new(left, y, back),
+        Vec3::new(right, y, back),
+        Vec3::new(right, y, front),
+        Vec3::new(left, y, front),
+    ]
+}
+
 impl Mesh {
     pub fn push_tri(&mut self, a: Vec3, b: Vec3, c: Vec3, paint: SurfacePaint) {
         self.triangles.push(Triangle::new(a, b, c, paint));
@@ -121,33 +134,29 @@ impl Mesh {
     }
 
     pub fn add_box(&mut self, min: Vec3, max: Vec3, paint: SurfacePaint) {
-        let p000 = Vec3::new(min.x, min.y, min.z);
-        let p100 = Vec3::new(max.x, min.y, min.z);
-        let p110 = Vec3::new(max.x, max.y, min.z);
-        let p010 = Vec3::new(min.x, max.y, min.z);
-        let p001 = Vec3::new(min.x, min.y, max.z);
-        let p101 = Vec3::new(max.x, min.y, max.z);
-        let p111 = Vec3::new(max.x, max.y, max.z);
-        let p011 = Vec3::new(min.x, max.y, max.z);
+        let base = horizontal_corners([min.x, max.x], min.y, [min.z, max.z]);
+        let [p000, p100, p101, p001] = base;
+        let [p010, p110, p111, p011] = base.map(|p| Vec3 { y: max.y, ..p });
 
-        self.push_quad(p010, p110, p111, p011, paint);
+        self.push_quad(p010, p011, p111, p110, paint);
         self.push_quad(p001, p101, p111, p011, paint);
-        self.push_quad(p100, p101, p111, p110, paint);
-        self.push_quad(p000, p010, p011, p001, paint);
-        self.push_quad(p000, p100, p110, p010, paint);
+        self.push_quad(p100, p110, p111, p101, paint);
+        self.push_quad(p000, p001, p011, p010, paint);
+        self.push_quad(p000, p010, p110, p100, paint);
     }
 
     pub fn add_pyramid(&mut self, base: Vec3, half_w: f32, height: f32, paint: SurfacePaint) {
         let apex = Vec3::new(base.x, base.y + height, base.z);
-        let p0 = Vec3::new(base.x - half_w, base.y, base.z - half_w);
-        let p1 = Vec3::new(base.x + half_w, base.y, base.z - half_w);
-        let p2 = Vec3::new(base.x + half_w, base.y, base.z + half_w);
-        let p3 = Vec3::new(base.x - half_w, base.y, base.z + half_w);
+        let [p0, p1, p2, p3] = horizontal_corners(
+            [base.x - half_w, base.x + half_w],
+            base.y,
+            [base.z - half_w, base.z + half_w],
+        );
 
-        self.push_tri(p0, p1, apex, paint);
-        self.push_tri(p1, p2, apex, paint);
-        self.push_tri(p2, p3, apex, paint);
-        self.push_tri(p3, p0, apex, paint);
+        self.push_tri(p0, apex, p1, paint);
+        self.push_tri(p1, apex, p2, paint);
+        self.push_tri(p2, apex, p3, paint);
+        self.push_tri(p3, apex, p0, paint);
     }
 }
 
@@ -214,6 +223,21 @@ fn append_primitive(out: &mut Mesh, prim: &gltf::Primitive<'_>, bin: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exterior_walls_and_roofs_receive_light_from_outside() {
+        let paint = SurfacePaint::TeamColor;
+        let inside = Vec3::new(0.0, 0.25, 0.0);
+        let mut walls = Mesh::default();
+        walls.add_box(Vec3::new(-1.0, 0.0, -1.0), Vec3::new(1.0, 1.0, 1.0), paint);
+        let mut roof = Mesh::default();
+        roof.add_pyramid(Vec3::default(), 1.0, 1.0, paint);
+        for mesh in [walls, roof] {
+            for face in mesh.triangles {
+                assert!(face.normal.dot(face.verts[0] - inside) > 0.0);
+            }
+        }
+    }
 
     #[test]
     fn load_glb_rejects_corrupt_bytes() {

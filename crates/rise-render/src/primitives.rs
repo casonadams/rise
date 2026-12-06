@@ -1,3 +1,5 @@
+mod settlement;
+
 use std::collections::BTreeMap;
 
 use rise_core::{BuildingKind, ResourceKind, UnitKind};
@@ -85,24 +87,12 @@ fn building_mesh(kind: BuildingKind) -> Mesh {
     type Wall = (f32, f32, f32, f32, SurfacePaint);
     type Roof = (f32, f32, f32, SurfacePaint);
     let (walls, roofs): (&[Wall], &[Roof]) = match kind {
-        BuildingKind::City => (
-            &[
-                (0.65, 0.0, 0.75, 0.65, STONE),
-                (0.35, 0.75, 1.35, 0.35, STONE_DARK),
-            ],
-            &[(1.35, 0.42, 0.45, TEAM)],
-        ),
+        BuildingKind::City => return settlement::city(),
         BuildingKind::Barracks => (
             &[(0.52, 0.0, 0.65, 0.45, STONE_DARK)],
             &[(0.65, 0.56, 0.35, TEAM)],
         ),
-        BuildingKind::Farm => (
-            &[
-                (0.55, 0.0, 0.12, 0.55, WHEAT),
-                (0.22, 0.12, 0.55, 0.22, WOOD),
-            ],
-            &[(0.55, 0.28, 0.28, TEAM)],
-        ),
+        BuildingKind::Farm => return settlement::farm(),
         BuildingKind::Woodcutter => (
             &[(0.42, 0.0, 0.48, 0.42, WOOD)],
             &[(0.48, 0.46, 0.28, TEAM)],
@@ -111,10 +101,7 @@ fn building_mesh(kind: BuildingKind) -> Mesh {
             &[(0.48, 0.0, 0.52, 0.42, ORE), (0.2, 0.52, 0.78, 0.2, TEAM)],
             &[],
         ),
-        BuildingKind::Library => (
-            &[(0.5, 0.0, 0.6, 0.5, STONE)],
-            &[(0.6, 0.54, 0.4, ROOF_GOLD)],
-        ),
+        BuildingKind::Library => return settlement::library(),
         BuildingKind::Wonder => (
             &[(0.72, 0.0, 0.16, 0.72, STONE)],
             &[(0.16, 0.68, 1.45, ROOF_GOLD), (1.4, 0.2, 0.3, TEAM)],
@@ -220,5 +207,24 @@ mod tests {
         assert!(lib.get(MeshKey::Unit(UnitKind::Cavalry)).is_some());
         assert!(lib.get(MeshKey::Unit(UnitKind::Scout)).is_some());
         assert!(lib.get(MeshKey::Resource(ResourceKind::Timber)).is_some());
+    }
+
+    #[test]
+    fn landmark_meshes_are_deterministic_and_have_distinct_heights() {
+        let city = building_mesh(BuildingKind::City);
+        assert_eq!(city, building_mesh(BuildingKind::City));
+        let city_top = city
+            .triangles
+            .iter()
+            .flat_map(|triangle| triangle.verts)
+            .map(|vertex| vertex.y)
+            .fold(f32::NEG_INFINITY, f32::max);
+        let library_top = building_mesh(BuildingKind::Library)
+            .triangles
+            .iter()
+            .flat_map(|triangle| triangle.verts)
+            .map(|vertex| vertex.y)
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(city_top > library_top);
     }
 }
