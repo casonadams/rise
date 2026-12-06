@@ -15,6 +15,7 @@ pub(crate) enum SessionMode {
         transport: HostTransport,
     },
     Guest {
+        _endpoint: Endpoint,
         link: GuestLink,
         faction: Option<FactionId>,
     },
@@ -79,6 +80,7 @@ pub(crate) async fn bind_guest<D: Directory>(
         .await
         .map_err(|e| e.to_string())?;
     Ok(SessionMode::Guest {
+        _endpoint: endpoint,
         link,
         faction: None,
     })
@@ -148,7 +150,7 @@ impl SessionMode {
         match self {
             Self::Solo => Vec::new(),
             Self::Host { room, transport } => poll_host(room, transport, match_state),
-            Self::Guest { link, faction } => poll_guest(link, faction),
+            Self::Guest { link, faction, .. } => poll_guest(link, faction),
         }
     }
 }

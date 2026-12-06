@@ -63,6 +63,7 @@ async fn real_loopback_host_guest_session_roundtrip() {
         let directory = MemoryDirectory::default();
         let host_endpoint = endpoint(&lookup).await.unwrap();
         let guest_endpoint = endpoint(&lookup).await.unwrap();
+        let guest_player = player_id(guest_endpoint.id());
         lookup.add_endpoint_info(host_endpoint.addr());
         let mut advertised = None;
         let (code, mut host) = bind_host(
@@ -72,7 +73,7 @@ async fn real_loopback_host_guest_session_roundtrip() {
         assert_eq!(advertised, Some((code, host_endpoint.id())));
         assert_eq!(directory.resolve(code).await.unwrap(), host_endpoint.id());
         host.add_ai().unwrap();
-        let mut guest = bind_guest(code, "Guest".into(), ready(Ok((guest_endpoint.clone(), directory)))).await.unwrap();
+        let mut guest = bind_guest(code, "Guest".into(), ready(Ok((guest_endpoint, directory)))).await.unwrap();
 
         let seats = until(|| host.poll(None).into_iter().find_map(lobby_seats)).await;
         assert_eq!(seats.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Host", "AI Empire 2", "Guest"]);
@@ -107,8 +108,7 @@ async fn real_loopback_host_guest_session_roundtrip() {
             vec![(FactionId(0), host_command), (FactionId(2), guest_command),]
         );
 
-        let guest_player = player_id(guest_endpoint.id());
-        guest_endpoint.close().await;
+        drop(guest);
         let disconnected = until(|| host.poll(Some(&state)).into_iter().find_map(lobby_seats)).await;
         let mut expected = seats;
         expected[2].kind = SeatKind::Human { player: guest_player, connected: false };
