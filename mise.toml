@@ -23,6 +23,11 @@ run = "cargo test --workspace"
 description = "Run every Rust quality gate"
 depends = ["fmt", "clippy", "complexity", "test"]
 
+[tasks.test-canvas]
+description = "Test order markers in a headless browser (requires a WebDriver)"
+env.CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER = "wasm-bindgen-test-runner"
+run = "cargo test -p rise-render --target wasm32-unknown-unknown --test destinations"
+
 [tasks.web]
 description = "Package the nsh app for the web into dist/Rise (needs a wasm-capable clang)"
 dir = "app"
@@ -46,4 +51,4 @@ run = "rm -rf dist target/serve"
 
 [tasks.all]
 description = "Run every quality gate and package the web app"
-depends = ["rust", "web"]
+depends = ["rust", "test-canvas", "web"]

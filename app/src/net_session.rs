@@ -1,7 +1,8 @@
+use iroh::{Endpoint, EndpointId};
 use rise_core::{Command, FactionId, Rng};
 use rise_net::transport::{
-    GuestLink, HostEvent, HostTransport, PkarrDirectory, claim_code, join_room, keep_published,
-    player_id, quic_config,
+    ALPN, Directory, GuestLink, HostEvent, HostTransport, PkarrDirectory, claim_code, join_room,
+    keep_published, player_id, quic_config,
 };
 use rise_net::{Delivery, HostRoom, RoomCode, SeatInfo, ToGuest, ToHost, TurnBatch};
 
@@ -32,39 +33,48 @@ pub(crate) enum NetUpdate {
     Closed(String),
 }
 
-pub(crate) async fn bind_host(host_name: String) -> Result<(RoomCode, SessionMode), String> {
+pub(crate) async fn public_lobby() -> Result<(Endpoint, PkarrDirectory), String> {
     let secret = crate::identity::secret_key().map_err(|e| e.to_string())?;
-    let endpoint = iroh::Endpoint::builder(iroh::endpoint::presets::N0)
+    let endpoint = Endpoint::builder(iroh::endpoint::presets::N0)
         .secret_key(secret)
-        .alpns(vec![rise_net::transport::ALPN.to_vec()])
         .transport_config(quic_config())
         .bind()
         .await
         .map_err(|e| format!("iroh bind failed: {e}"))?;
     let directory = PkarrDirectory::new(&endpoint).map_err(|e| e.to_string())?;
-    let mut rng = Rng::from_seed(crate::identity::random_u64().unwrap_or(1));
-    let host_ep = endpoint.id();
-    let code = claim_code(&directory, &mut rng, host_ep)
-        .await
-        .map_err(|e| e.to_string())?;
+    Ok((endpoint, directory))
+}
 
-    let room = HostRoom::new(code, player_id(host_ep), host_name);
-    let transport = HostTransport::spawn(endpoint);
+pub(crate) fn refresh_public_room(directory: PkarrDirectory, code: RoomCode, host_ep: EndpointId) {
     n0_future::task::spawn(async move {
         keep_published(&directory, code, host_ep, |_| {}).await;
     });
+}
+
+pub(crate) async fn bind_host<D: Directory>(
+    host_name: String,
+    network: impl Future<Output = Result<(Endpoint, D), String>>,
+    refresh: impl FnOnce(D, RoomCode, EndpointId),
+) -> Result<(RoomCode, SessionMode), String> {
+    let (endpoint, directory) = network.await?;
+    endpoint.set_alpns(vec![ALPN.to_vec()]);
+    let host_ep = endpoint.id();
+    let mut rng = Rng::from_seed(crate::identity::random_u64().unwrap_or(1));
+    let code = claim_code(&directory, &mut rng, host_ep)
+        .await
+        .map_err(|e| e.to_string())?;
+    let room = HostRoom::new(code, player_id(host_ep), host_name);
+    let transport = HostTransport::spawn(endpoint);
+    refresh(directory, code, host_ep);
     Ok((code, SessionMode::Host { room, transport }))
 }
 
-pub(crate) async fn bind_guest(code: RoomCode, name: String) -> Result<SessionMode, String> {
-    let secret = crate::identity::secret_key().map_err(|e| e.to_string())?;
-    let endpoint = iroh::Endpoint::builder(iroh::endpoint::presets::N0)
-        .secret_key(secret)
-        .transport_config(quic_config())
-        .bind()
-        .await
-        .map_err(|e| format!("iroh bind failed: {e}"))?;
-    let directory = PkarrDirectory::new(&endpoint).map_err(|e| e.to_string())?;
+pub(crate) async fn bind_guest<D: Directory>(
+    code: RoomCode,
+    name: String,
+    network: impl Future<Output = Result<(Endpoint, D), String>>,
+) -> Result<SessionMode, String> {
+    let (endpoint, directory) = network.await?;
     let link = join_room(&endpoint, &directory, code, name)
         .await
         .map_err(|e| e.to_string())?;
@@ -219,3 +229,6 @@ fn extract_host_updates(deliveries: Vec<Delivery>) -> Vec<NetUpdate> {
     }
     updates
 }
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests;

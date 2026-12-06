@@ -11,7 +11,9 @@ use rise_render::SelectRect;
 use rise_render::canvas2d::Canvas2dRenderer;
 
 use crate::match_state::{BuildChoice, HudState, MatchState};
-use crate::net_session::{NetUpdate, SessionMode, bind_guest, bind_host};
+use crate::net_session::{
+    NetUpdate, SessionMode, bind_guest, bind_host, public_lobby, refresh_public_room,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Screen {
@@ -54,18 +56,30 @@ pub(crate) struct Controller {
 
 impl Controller {
     pub(crate) fn start() -> Self {
-        let (tx, rx) = async_channel::unbounded();
-        let ctrl = Self {
-            screen: signal(Screen::Home),
-            hud: signal(HudState::default()),
-            seats: signal(Vec::new()),
-            is_host: signal(false),
-            room_code: signal(None),
-            notice: signal(None),
-            tx: stored(tx),
-        };
+        let (ctrl, rx) = Self::with_action_channel();
         spawn(run_loop(ctrl, rx));
         ctrl
+    }
+
+    fn with_action_channel() -> (Self, Receiver<Action>) {
+        let (tx, rx) = async_channel::unbounded();
+        (
+            Self {
+                screen: signal(Screen::Home),
+                hud: signal(HudState::default()),
+                seats: signal(Vec::new()),
+                is_host: signal(false),
+                room_code: signal(None),
+                notice: signal(None),
+                tx: stored(tx),
+            },
+            rx,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_ui_test() -> (Self, Receiver<Action>) {
+        Self::with_action_channel()
     }
 
     pub(crate) fn dispatch(&self, action: Action) {
@@ -230,19 +244,8 @@ fn start_solo(ctrl: Controller, rt: &Rc<RefCell<Runtime>>, name: &str, nation: N
 
 async fn start_host_lobby(ctrl: Controller, rt: &Rc<RefCell<Runtime>>, name: String) {
     ctrl.notice.set(Some("Starting iroh room...".into()));
-    match bind_host(name).await {
-        Ok((code, session)) => {
-            ctrl.seats.set(session.seats());
-            ctrl.is_host.set(session.is_host());
-            ctrl.room_code.set(Some(code));
-            ctrl.notice.set(Some("Waiting for players...".into()));
-            let mut guard = rt.borrow_mut();
-            guard.session = session;
-            guard.match_state = None;
-            ctrl.screen.set(Screen::Lobby);
-        }
-        Err(err) => ctrl.notice.set(Some(err)),
-    }
+    let result = bind_host(name, public_lobby(), refresh_public_room).await;
+    enter_lobby(ctrl, rt, result);
 }
 
 async fn start_guest_lobby(
@@ -252,12 +255,31 @@ async fn start_guest_lobby(
     code: RoomCode,
 ) {
     ctrl.notice.set(Some(format!("Joining {code} via iroh...")));
-    match bind_guest(code, name).await {
-        Ok(session) => {
-            ctrl.seats.set(Vec::new());
-            ctrl.is_host.set(false);
+    let result = bind_guest(code, name, public_lobby())
+        .await
+        .map(|session| (code, session));
+    enter_lobby(ctrl, rt, result);
+}
+
+fn enter_lobby(
+    ctrl: Controller,
+    rt: &RefCell<Runtime>,
+    result: Result<(RoomCode, SessionMode), String>,
+) {
+    match result {
+        Ok((code, session)) => {
+            let host = session.is_host();
+            ctrl.seats.set(session.seats());
+            ctrl.is_host.set(host);
             ctrl.room_code.set(Some(code));
-            ctrl.notice.set(Some("Waiting for host to start...".into()));
+            ctrl.notice.set(Some(
+                if host {
+                    "Waiting for players..."
+                } else {
+                    "Waiting for host to start..."
+                }
+                .into(),
+            ));
             let mut guard = rt.borrow_mut();
             guard.session = session;
             guard.match_state = None;

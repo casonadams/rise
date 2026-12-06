@@ -24,6 +24,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Format, lint, complexity and test the Rust workspace
         run: mise run rust
+      - name: Test order markers in headless Chrome
+        run: |
+          rustup target add wasm32-unknown-unknown
+          CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver" mise run test-canvas
 
   build:
     runs-on: ubuntu-latest

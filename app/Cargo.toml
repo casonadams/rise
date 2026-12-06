@@ -39,3 +39,6 @@ iroh.workspace = true
 async-channel.workspace = true
 n0-future.workspace = true
 getrandom = "0.4"
+
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+tokio = { version = "1.54.1", features = ["macros", "rt", "time"] }

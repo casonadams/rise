@@ -3,6 +3,9 @@ mod hud;
 mod lobby;
 mod style;
 
+#[cfg(test)]
+mod tests;
+
 use nsh_core::prelude::*;
 
 use crate::game::{Controller, Screen};
