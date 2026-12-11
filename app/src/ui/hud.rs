@@ -7,9 +7,12 @@ use rise_render::SelectRect;
 
 use crate::game::{Action, Controller};
 use crate::match_state::{BuildChoice, HudState};
-use crate::ui::style::{
-    BG_PANEL, BG_SECONDARY, TEXT_GOLD, TEXT_MAIN, TEXT_MUTED, button, stat_pill, text_button,
-};
+use crate::ui::style::{TEXT_MAIN, TEXT_MUTED, pressable, stat_pill};
+
+const HUD_PANEL: u32 = 0x24231e;
+const HUD_CONTROL: u32 = 0x39372d;
+const HUD_EDGE: u32 = 0x746348;
+const HUD_GOLD: u32 = 0xe7cc8f;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Deck {
@@ -19,7 +22,7 @@ enum Deck {
 }
 
 pub(crate) fn screen(ctrl: Controller) -> impl IntoElement {
-    let deck = signal(Deck::Orders);
+    let deck = signal(None);
     view()
         .flex_1()
         .child(top_bar(ctrl))
@@ -27,14 +30,34 @@ pub(crate) fn screen(ctrl: Controller) -> impl IntoElement {
         .child(bottom_bar(ctrl, deck))
 }
 
+fn hud_button(label: Text, active: bool, on_press: impl Fn() + 'static) -> impl IntoElement {
+    let surface = view()
+        .px_2()
+        .py_1()
+        .rounded_xs()
+        .border_1()
+        .border_color(rgb(if active { HUD_GOLD } else { HUD_EDGE }))
+        .bg(rgb(HUD_CONTROL));
+    pressable(
+        surface,
+        label,
+        if active { HUD_GOLD } else { TEXT_MAIN },
+        on_press,
+    )
+}
+
 fn top_bar(ctrl: Controller) -> impl IntoElement {
     view()
         .flex_row()
+        .flex_wrap()
         .items_center()
         .justify_between()
-        .px_4()
-        .py_2()
-        .bg(rgb(BG_PANEL))
+        .gap_2()
+        .px_3()
+        .py_1()
+        .border_b_1()
+        .border_color(rgb(HUD_EDGE))
+        .bg(rgb(HUD_PANEL))
         .child(resource_strip(ctrl))
         .child(
             view()
@@ -43,18 +66,17 @@ fn top_bar(ctrl: Controller) -> impl IntoElement {
                 .gap_2()
                 .child(
                     text(move || {
-                        let code = ctrl
-                            .room_code
-                            .get()
-                            .map(|c| format!("Room {c}  |  "))
-                            .unwrap_or_default();
-                        format!("{code}{}", ctrl.hud.get().age.label())
+                        let age = ctrl.hud.with(|h| h.age.label());
+                        match ctrl.room_code.get() {
+                            Some(code) => format!("Room {code}  |  {age}"),
+                            None => age.into(),
+                        }
                     })
                     .text_sm()
                     .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(TEXT_GOLD)),
+                    .text_color(rgb(HUD_GOLD)),
                 )
-                .child(button("Menu", false, move || {
+                .child(hud_button(text("Menu"), false, move || {
                     ctrl.dispatch(Action::Leave);
                 })),
         )
@@ -88,63 +110,57 @@ fn research_status(hud: &HudState, project: ResearchProject) -> Option<String> {
 fn resource_strip(ctrl: Controller) -> impl IntoElement {
     view()
         .flex_row()
+        .flex_wrap()
         .items_center()
-        .gap_2()
+        .gap_1()
         .child(stat_pill("Food", move || {
-            ctrl.hud.get().resources.food.to_string()
+            ctrl.hud.with(|h| h.resources.food.to_string())
         }))
         .child(stat_pill("Timber", move || {
-            ctrl.hud.get().resources.timber.to_string()
+            ctrl.hud.with(|h| h.resources.timber.to_string())
         }))
         .child(stat_pill("Metal", move || {
-            ctrl.hud.get().resources.metal.to_string()
+            ctrl.hud.with(|h| h.resources.metal.to_string())
         }))
         .child(stat_pill("Wealth", move || {
-            ctrl.hud.get().resources.wealth.to_string()
+            ctrl.hud.with(|h| h.resources.wealth.to_string())
         }))
-        .child(stat_pill("Know", move || {
-            ctrl.hud.get().resources.knowledge.to_string()
+        .child(stat_pill("Knowledge", move || {
+            ctrl.hud.with(|h| h.resources.knowledge.to_string())
+        }))
+        .child(stat_pill("Oil", move || {
+            ctrl.hud.with(|h| h.resources.oil.to_string())
         }))
         .child(stat_pill("Pop", move || {
-            let h = ctrl.hud.get();
-            format!("{}/{}", h.pop_used, h.pop_cap)
+            ctrl.hud.with(|h| format!("{}/{}", h.pop_used, h.pop_cap))
         }))
         .child(stat_pill("WP", move || {
-            ctrl.hud.get().wonder_points.to_string()
+            ctrl.hud.with(|h| h.wonder_points.to_string())
         }))
 }
 
 fn tech_strip(ctrl: Controller) -> impl IntoElement {
-    let mut row = view().flex_row().items_center().gap_1();
+    let mut row = view().flex_row().flex_wrap().items_center().gap_1();
     for track in TechTrack::ALL {
-        row = row.child(
-            view()
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .bg(rgb(BG_SECONDARY))
-                .active(|s| s.opacity(0.75))
-                .on_press(move || ctrl.dispatch(Action::Research(track)))
-                .child(
-                    text(move || {
-                        let hud = ctrl.hud.get();
-                        let label = track.short_label();
-                        let level = hud.tech.level(track);
-                        match research_status(&hud, ResearchProject::Technology(track)) {
-                            Some(status) => format!("{label} {level} ({status})"),
-                            None => format!("{label} {level}"),
-                        }
-                    })
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(TEXT_MAIN)),
-                ),
-        );
+        row = row.child(hud_button(
+            text(move || {
+                ctrl.hud.with(|hud| {
+                    let label = track.label();
+                    let level = hud.tech.level(track);
+                    match research_status(hud, ResearchProject::Technology(track)) {
+                        Some(status) => format!("{label} {level} ({status})"),
+                        None => format!("{label} {level}"),
+                    }
+                })
+            }),
+            false,
+            move || ctrl.dispatch(Action::Research(track)),
+        ));
     }
     row
 }
 
-fn battlefield(ctrl: Controller, deck: Signal<Deck>) -> impl IntoElement {
+fn battlefield(ctrl: Controller, deck: Signal<Option<Deck>>) -> impl IntoElement {
     native("rise.viewport")
         .flex_1()
         .on_native_event(move |e: &NativeEvent| match &*e.name {
@@ -153,7 +169,7 @@ fn battlefield(ctrl: Controller, deck: Signal<Deck>) -> impl IntoElement {
                 let y = e.data["y"].as_f64().unwrap_or(0.0) as f32;
                 let button = e.data["button"].as_u64().unwrap_or(0) as u8;
                 if button == 0 {
-                    deck.set(Deck::Orders);
+                    deck.set(None);
                 }
                 ctrl.dispatch(Action::Click { x, y, button });
             }
@@ -164,7 +180,7 @@ fn battlefield(ctrl: Controller, deck: Signal<Deck>) -> impl IntoElement {
             }
             "box_preview" => ctrl.dispatch(Action::BoxPreview(parse_rect(e))),
             "box_select" => {
-                deck.set(Deck::Orders);
+                deck.set(None);
                 ctrl.dispatch(Action::BoxSelect(parse_rect(e)));
             }
             "cancel" => ctrl.dispatch(Action::CancelMode),
@@ -190,27 +206,39 @@ fn parse_rect(e: &NativeEvent) -> SelectRect {
     }
 }
 
-fn bottom_bar(ctrl: Controller, deck: Signal<Deck>) -> impl IntoElement {
+fn bottom_bar(ctrl: Controller, deck: Signal<Option<Deck>>) -> impl IntoElement {
+    let timeline = computed(move || {
+        ctrl.hud
+            .with(|h| (h.cities, h.tick / u64::from(TICKS_PER_SECOND)))
+    });
     view()
-        .gap_2()
-        .px_4()
-        .py_2()
-        .bg(rgb(BG_PANEL))
+        .gap_1()
+        .px_3()
+        .py_1()
+        .border_t_1()
+        .border_color(rgb(HUD_EDGE))
+        .bg(rgb(HUD_PANEL))
         .child(
             view()
                 .flex_row()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
+                .gap_2()
                 .child(
                     text(move || ctrl.hud.with(field_status))
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(TEXT_GOLD)),
+                        .text_color(rgb(HUD_GOLD)),
                 )
                 .child(
                     text(move || {
-                        ctrl.hud
-                            .with(|h| format!("Cities: {}/{}", h.cities.0, h.cities.1))
+                        let ((cities, limit), seconds) = timeline.get();
+                        format!(
+                            "Cities {cities}/{limit}  |  {:02}:{:02}",
+                            seconds / 60,
+                            seconds % 60
+                        )
                     })
                     .text_xs()
                     .text_color(rgb(TEXT_MUTED)),
@@ -252,7 +280,7 @@ fn field_status(h: &HudState) -> String {
         );
     }
     match h.selected_count {
-        0 => "Objective: capture the rival cities. Select your City to train a Citizen.".into(),
+        0 => "Scout the map, research Civic at the Library, and found a second city.".into(),
         1 => h.selected_label.clone(),
         n => format!("{n} units selected"),
     }
@@ -294,24 +322,34 @@ fn placement_label(choice: BuildChoice, hud: &HudState) -> String {
 }
 
 fn train_button(ctrl: Controller, kind: UnitKind) -> impl IntoElement {
-    text_button(
-        text(move || format!("+ {}", kind.era_label(ctrl.hud.get().age))),
+    hud_button(
+        text(move || ctrl.hud.with(|h| format!("+ {}", kind.era_label(h.age)))),
         false,
         move || ctrl.dispatch(Action::QueueTrain(kind)),
     )
 }
 
-fn command_buttons(ctrl: Controller, deck: Signal<Deck>) -> impl IntoElement {
+fn command_buttons(ctrl: Controller, deck: Signal<Option<Deck>>) -> impl IntoElement {
+    let library_selected = computed(move || {
+        ctrl.hud
+            .with(|h| h.selected_building == Some(BuildingKind::Library))
+    });
     dynamic(move || {
-        let active = deck.get();
+        let active = deck.get().unwrap_or_else(|| {
+            if library_selected.get() {
+                Deck::Research
+            } else {
+                Deck::Orders
+            }
+        });
         let mut tabs = view().flex_row().items_center().gap_1();
         for (mode, label) in [
             (Deck::Orders, "Orders"),
             (Deck::Build, "Build"),
             (Deck::Research, "Research"),
         ] {
-            tabs = tabs.child(button(label, active == mode, move || {
-                deck.set(mode);
+            tabs = tabs.child(hud_button(text(label), active == mode, move || {
+                deck.set(Some(mode));
                 ctrl.dispatch(Action::CancelMode);
             }));
         }
@@ -320,10 +358,11 @@ fn command_buttons(ctrl: Controller, deck: Signal<Deck>) -> impl IntoElement {
             Deck::Build => build_row(ctrl).into_element(),
             Deck::Research => view()
                 .flex_row()
+                .flex_wrap()
                 .items_center()
                 .gap_2()
                 .child(tech_strip(ctrl))
-                .child(text_button(
+                .child(hud_button(
                     text(move || ctrl.hud.with(age_button_label)),
                     true,
                     move || ctrl.dispatch(Action::AdvanceAge),
@@ -332,15 +371,16 @@ fn command_buttons(ctrl: Controller, deck: Signal<Deck>) -> impl IntoElement {
         };
         view()
             .flex_row()
+            .flex_wrap()
             .items_center()
-            .gap_4()
+            .gap_2()
             .child(tabs)
             .child(actions)
     })
 }
 
 fn build_row(ctrl: Controller) -> impl IntoElement {
-    let mut row = view().flex_row().items_center().gap_1();
+    let mut row = view().flex_row().flex_wrap().items_center().gap_1();
     for kind in [
         BuildingKind::Farm,
         BuildingKind::Woodcutter,
@@ -350,11 +390,11 @@ fn build_row(ctrl: Controller) -> impl IntoElement {
         BuildingKind::City,
         BuildingKind::Market,
     ] {
-        row = row.child(button(kind.spec().label, false, move || {
+        row = row.child(hud_button(text(kind.spec().label), false, move || {
             ctrl.dispatch(Action::StartBuild(BuildChoice::Building(kind)))
         }));
     }
-    row.child(button("Pyramids", false, move || {
+    row.child(hud_button(text("Pyramids"), false, move || {
         ctrl.dispatch(Action::StartBuild(BuildChoice::Wonder(
             WonderKind::Pyramids,
         )))
@@ -362,7 +402,7 @@ fn build_row(ctrl: Controller) -> impl IntoElement {
 }
 
 fn orders(ctrl: Controller) -> impl IntoElement {
-    let mut row = view().flex_row().items_center().gap_1();
+    let mut row = view().flex_row().flex_wrap().items_center().gap_1();
     for kind in [
         UnitKind::Citizen,
         UnitKind::Scout,
@@ -399,7 +439,7 @@ fn order_hint(h: &HudState) -> String {
         Some(BuildingKind::City | BuildingKind::Barracks) => {
             "Right-click ground to set a rally flag."
         }
-        Some(BuildingKind::Library) => "Open Research to improve your nation or advance an age.",
+        Some(BuildingKind::Library) => "Civic unlocks another city and extends your borders.",
         Some(BuildingKind::Farm | BuildingKind::Woodcutter) => "Click again to select a worker.",
         Some(BuildingKind::Mine | BuildingKind::Wonder | BuildingKind::Market) => {
             "Choose Build to expand your town."

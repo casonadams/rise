@@ -15,12 +15,12 @@ pub enum TechTrack {
 impl TechTrack {
     pub const ALL: [Self; 4] = [Self::Military, Self::Civic, Self::Commerce, Self::Science];
 
-    pub const fn short_label(self) -> &'static str {
+    pub const fn label(self) -> &'static str {
         match self {
-            Self::Military => "Mil",
-            Self::Civic => "Civ",
-            Self::Commerce => "Com",
-            Self::Science => "Sci",
+            Self::Military => "Military",
+            Self::Civic => "Civic",
+            Self::Commerce => "Commerce",
+            Self::Science => "Science",
         }
     }
 

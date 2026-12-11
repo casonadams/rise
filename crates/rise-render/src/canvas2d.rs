@@ -135,7 +135,7 @@ impl Canvas2dRenderer {
             return;
         }
         let terrain = world.map.terrain_at(tile.x, tile.y);
-        ctx.set_fill_style_str(terrain_color(terrain));
+        ctx.set_fill_style_str(ground::base_color(tile, terrain));
         ctx.fill();
         ground::detail(ctx, tile, terrain);
         if vis == Visibility::Explored {
@@ -207,6 +207,7 @@ impl Canvas2dRenderer {
     fn draw_buildings(&self, scene: &FrameScene, cam: &IsoCamera) {
         for b in &scene.buildings {
             let footprint = b.kind.spec().footprint as f32 * cam.zoom;
+            self.draw_shadow(b.sx, b.sy, 8.5 * footprint);
             if b.selected {
                 self.draw_selection_ring(b.sx, b.sy, 7.5 * footprint);
             }
@@ -228,6 +229,19 @@ impl Canvas2dRenderer {
 
     fn draw_units(&self, world: &World, scene: &FrameScene, cam: &IsoCamera) {
         for u in &scene.units {
+            self.draw_shadow(u.sx, u.sy, 5.0 * cam.zoom);
+            self.ctx.begin_path();
+            let _ = self.ctx.ellipse(
+                f64::from(u.sx),
+                f64::from(u.sy),
+                f64::from(5.0 * cam.zoom),
+                f64::from(2.5 * cam.zoom),
+                0.0,
+                0.0,
+                TAU,
+            );
+            self.ctx.set_fill_style_str(&faction_color(u.owner));
+            self.ctx.fill();
             if u.selected {
                 self.draw_selection_ring(u.sx, u.sy, 9.0 * cam.zoom);
             }
@@ -354,18 +368,22 @@ impl Canvas2dRenderer {
         ctx.stroke_rect(ox - 2.0, oy - 2.0, map_size + 4.0, map_size + 4.0);
     }
 
+    fn draw_shadow(&self, sx: f32, sy: f32, radius: f32) {
+        let ctx = &self.ctx;
+        trace_ellipse(
+            ctx,
+            sx + radius * 0.18,
+            sy + radius * 0.12,
+            radius,
+            radius * 0.45,
+        );
+        ctx.set_fill_style_str("rgba(13, 25, 23, 0.36)");
+        ctx.fill();
+    }
+
     fn draw_selection_ring(&self, sx: f32, sy: f32, radius: f32) {
         let ctx = &self.ctx;
-        ctx.begin_path();
-        let _ = ctx.ellipse(
-            f64::from(sx),
-            f64::from(sy),
-            f64::from(radius),
-            f64::from(radius * 0.5),
-            0.0,
-            0.0,
-            TAU,
-        );
+        trace_ellipse(ctx, sx, sy, radius, radius * 0.5);
         ctx.set_stroke_style_str("#ffffff");
         ctx.set_line_width(1.8);
         ctx.stroke();
@@ -443,6 +461,19 @@ fn trace_diamond(ctx: &CanvasRenderingContext2d, sx: f32, sy: f32, hw: f32, hh: 
     ctx.line_to(f64::from(sx), f64::from(sy + hh));
     ctx.line_to(f64::from(sx - hw), f64::from(sy));
     ctx.close_path();
+}
+
+fn trace_ellipse(ctx: &CanvasRenderingContext2d, sx: f32, sy: f32, rx: f32, ry: f32) {
+    ctx.begin_path();
+    let _ = ctx.ellipse(
+        f64::from(sx),
+        f64::from(sy),
+        f64::from(rx),
+        f64::from(ry),
+        0.0,
+        0.0,
+        TAU,
+    );
 }
 
 fn draw_hp_bar(ctx: &CanvasRenderingContext2d, cx: f32, y: f32, width: f32, ratio: f32) {

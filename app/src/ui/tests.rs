@@ -5,16 +5,18 @@ use nsh_core::{
     ApproxTextEngine, Core, EventKind, EventPayload, MountBatch, MountItem, NodeId, Points, Size,
     element::Root, prelude::*,
 };
-use rise_core::FactionId;
+use rise_core::{BuildingKind, FactionId, TechTrack};
 use rise_net::{PlayerId, RoomCode, SeatInfo, SeatKind};
 
 use crate::game::{Action, Controller, Screen};
+use crate::match_state::HudState;
 
 #[derive(Clone, Copy)]
 enum Fixture {
     Home,
     HostLobby,
     GuestLobby,
+    SelectedLibrary,
 }
 
 thread_local! {
@@ -28,6 +30,15 @@ fn TestHarness() -> impl IntoElement {
     TEST_ACTIONS.with(|state| *state.borrow_mut() = Some(actions));
     match FIXTURE.with(std::cell::Cell::get) {
         Fixture::Home => {}
+        Fixture::SelectedLibrary => {
+            ctrl.hud.set(HudState {
+                selected_building: Some(BuildingKind::Library),
+                selected_count: 1,
+                selected_label: "Library".into(),
+                ..HudState::default()
+            });
+            ctrl.screen.set(Screen::Playing);
+        }
         Fixture::HostLobby | Fixture::GuestLobby => {
             ctrl.room_code
                 .set(Some(RoomCode::parse("ABC234").expect("valid room code")));
@@ -124,6 +135,12 @@ fn actions() -> Receiver<Action> {
     TEST_ACTIONS.with(|state| state.borrow().as_ref().expect("mounted actions").clone())
 }
 
+fn press_in_fixture(fixture: Fixture, label: &str) -> Action {
+    let (mut core, batch) = mount_test_ui(fixture);
+    assert!(press(&mut core, &batch, label), "{label}");
+    actions().try_recv().expect("button dispatch")
+}
+
 #[test]
 fn mounted_app_starts_on_home() {
     let app = mount_app();
@@ -134,10 +151,10 @@ fn mounted_app_starts_on_home() {
 
 #[test]
 fn mounted_home_button_dispatches_host_action() {
-    let (mut core, home) = mount_test_ui(Fixture::Home);
-    let actions = actions();
-    assert!(press(&mut core, &home, "Host Online"));
-    assert!(matches!(actions.try_recv(), Ok(Action::HostOnline { .. })));
+    assert!(matches!(
+        press_in_fixture(Fixture::Home, "Host Online"),
+        Action::HostOnline { .. }
+    ));
 }
 
 #[test]
@@ -179,4 +196,12 @@ fn mounted_guest_has_only_leave_and_dispatches_it() {
     }
     assert!(press(&mut core, &guest, "Leave"));
     assert!(matches!(actions.try_recv(), Ok(Action::Leave)));
+}
+
+#[test]
+fn selecting_a_library_opens_the_research_palette() {
+    assert!(matches!(
+        press_in_fixture(Fixture::SelectedLibrary, "Civic 0"),
+        Action::Research(TechTrack::Civic)
+    ));
 }

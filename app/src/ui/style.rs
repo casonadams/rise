@@ -13,27 +13,29 @@ pub(crate) fn button(
     accent: bool,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
-    let label = label.into();
-    text_button(text(label), accent, on_press)
+    let surface =
+        view()
+            .px_3()
+            .py_2()
+            .rounded_md()
+            .bg(rgb(if accent { BG_ACCENT } else { BG_SECONDARY }));
+    pressable(surface, text(label.into()), TEXT_MAIN, on_press)
 }
 
-pub(crate) fn text_button(
+pub(super) fn pressable(
+    surface: View,
     label: Text,
-    accent: bool,
+    foreground: u32,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
-    view()
-        .px_3()
-        .py_2()
-        .rounded_md()
-        .bg(rgb(if accent { BG_ACCENT } else { BG_SECONDARY }))
+    surface
         .active(|s| s.opacity(0.75))
         .on_press(on_press)
         .child(
             label
                 .text_sm()
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(TEXT_MAIN)),
+                .text_color(rgb(foreground)),
         )
 }
 
@@ -47,8 +49,8 @@ pub(crate) fn stat_pill(
         .gap_1()
         .px_2()
         .py_1()
-        .rounded_md()
-        .bg(rgb(BG_SECONDARY))
+        .rounded_xs()
+        .bg(rgb(BG_PAGE))
         .child(text(label).text_xs().text_color(rgb(TEXT_MUTED)))
         .child(
             text(value)
