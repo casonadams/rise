@@ -1,97 +1,90 @@
+mod texture;
+
 use rise_core::Terrain;
+pub(super) use texture::GroundTextures;
 use web_sys::CanvasRenderingContext2d;
 
-use super::TileStamp;
-
-pub(super) fn base_color(tile: &TileStamp, terrain: Terrain) -> &'static str {
-    let variant = (tile.x.wrapping_mul(73) ^ tile.y.wrapping_mul(151)).rem_euclid(4);
-    match (terrain, variant) {
-        (Terrain::Grass, 0) => "#719454",
-        (Terrain::Grass, 1) => "#65884b",
-        (Terrain::Grass, 2) => "#779657",
-        (Terrain::Grass, _) => "#6b8e50",
-        (Terrain::Forest, 0) => "#3c6940",
-        (Terrain::Forest, 1) => "#47754a",
-        (Terrain::Forest, _) => "#416e43",
-        (Terrain::Hill, 0) => "#9b9070",
-        (Terrain::Hill, 1) => "#887f63",
-        (Terrain::Hill, _) => "#92866a",
-        (Terrain::Water, 0) => "#397f9d",
-        (Terrain::Water, 1) => "#30718e",
-        (Terrain::Water, _) => "#347999",
-    }
-}
+use super::{TileStamp, trace_ellipse};
 
 pub(super) fn detail(ctx: &CanvasRenderingContext2d, tile: &TileStamp, terrain: Terrain) {
-    let pattern = (tile.x.wrapping_mul(73)) ^ (tile.y.wrapping_mul(151));
-    let z = f64::from(tile.zoom);
-    let x = f64::from(tile.sx) + f64::from(pattern.rem_euclid(7) - 3) * z;
-    let y = f64::from(tile.sy) + f64::from((pattern >> 3).rem_euclid(5) - 2) * z;
+    let variant = tile.x.wrapping_mul(73) ^ tile.y.wrapping_mul(151);
+    let x = tile.sx + (variant.rem_euclid(9) - 4) as f32;
+    let y = tile.sy + ((variant >> 4).rem_euclid(5) - 2) as f32;
     match terrain {
-        Terrain::Forest => {
-            ctx.set_fill_style_str("rgba(24, 50, 32, 0.28)");
-            ctx.fill_rect(x - 8.0 * z, y, 16.0 * z, 2.0 * z);
-            pine(ctx, x - 5.0 * z, y - z, 0.85 * z);
-            pine(ctx, x + 4.0 * z, y + 2.0 * z, z);
-        }
-        Terrain::Hill => {
-            facet(
-                ctx,
-                [
-                    (x - 8.0 * z, y),
-                    (x - z, y - 6.0 * z),
-                    (x + 4.0 * z, y + 2.0 * z),
-                ],
-                "#a69c79",
-            );
-            facet(
-                ctx,
-                [
-                    (x - z, y - 6.0 * z),
-                    (x + 8.0 * z, y),
-                    (x + 4.0 * z, y + 2.0 * z),
-                ],
-                "#736e53",
-            );
-        }
-        Terrain::Grass => {
-            ctx.set_fill_style_str(if pattern & 1 == 0 {
-                "rgba(201, 196, 120, 0.25)"
-            } else {
-                "rgba(49, 100, 58, 0.22)"
-            });
-            ctx.fill_rect(x - 8.0 * z, y - z, 6.0 * z, 2.0 * z);
-            ctx.fill_rect(x + 3.0 * z, y + 2.0 * z, 4.0 * z, z);
-            if pattern.rem_euclid(3) == 0 {
-                ctx.set_fill_style_str("#a6b96d");
-                ctx.fill_rect(x, y - 3.0 * z, z, 3.0 * z);
-                ctx.fill_rect(x + 2.0 * z, y - 4.0 * z, z, 4.0 * z);
-            }
-        }
-        Terrain::Water => {
-            ctx.set_fill_style_str("rgba(142, 204, 210, 0.55)");
-            ctx.fill_rect(x - 6.0 * z, y - 2.0 * z, 8.0 * z, z);
-            ctx.fill_rect(x + 2.0 * z, y + 2.0 * z, 7.0 * z, z);
-            ctx.set_fill_style_str("rgba(20, 76, 103, 0.3)");
-            ctx.fill_rect(x - 3.0 * z, y + 4.0 * z, 6.0 * z, z);
-        }
+        Terrain::Forest => grove(ctx, x, y, variant),
+        Terrain::Hill => outcrop(ctx, x, y),
+        Terrain::Grass | Terrain::Water => {}
     }
 }
 
-fn pine(ctx: &CanvasRenderingContext2d, x: f64, y: f64, z: f64) {
-    ctx.set_fill_style_str("#67583e");
-    ctx.fill_rect(x - z, y - 3.0 * z, 2.0 * z, 4.0 * z);
-    let tip = (x - z, y - 14.0 * z);
-    let base = (x + z, y - z);
-    facet(ctx, [tip, base, (x - 6.0 * z, y - 3.0 * z)], "#64915c");
-    facet(ctx, [tip, (x + 6.0 * z, y - 4.0 * z), base], "#345e44");
+fn grove(ctx: &CanvasRenderingContext2d, x: f32, y: f32, variant: i32) {
+    let scale = 0.8 + (variant.rem_euclid(7) as f32) * 0.07;
+    oval(
+        ctx,
+        [x + 4.0, y + 1.0],
+        [15.0, 4.5],
+        "rgba(28, 44, 23, .48)",
+    );
+    tree(ctx, x + 5.0, y - 3.0, scale * 0.82);
+    tree(ctx, x - 7.0, y + 1.0, scale);
+    if variant & 1 != 0 {
+        tree(ctx, x + 7.0, y + 5.0, scale * 0.67);
+    }
 }
 
-fn facet(ctx: &CanvasRenderingContext2d, [a, b, c]: [(f64, f64); 3], color: &str) {
+fn tree(ctx: &CanvasRenderingContext2d, x: f32, y: f32, scale: f32) {
+    ctx.set_fill_style_str("#5b4730");
+    ctx.fill_rect(
+        (x - scale).into(),
+        (y - 9.0 * scale).into(),
+        (2.0 * scale).into(),
+        (10.0 * scale).into(),
+    );
+    for (dx, dy, rx, ry, color) in [
+        (0.0, -11.0, 7.7, 8.8, "#304b2b"),
+        (2.7, -14.0, 6.2, 7.4, "#405b32"),
+        (-3.1, -15.5, 5.8, 7.0, "#557341"),
+        (-0.4, -19.0, 4.5, 5.0, "#6d884a"),
+    ] {
+        oval(
+            ctx,
+            [x + dx * scale, y + dy * scale],
+            [rx * scale, ry * scale],
+            color,
+        );
+    }
+}
+
+fn outcrop(ctx: &CanvasRenderingContext2d, x: f32, y: f32) {
+    oval(
+        ctx,
+        [x + 2.0, y + 1.0],
+        [10.5, 4.2],
+        "rgba(55, 56, 38, .38)",
+    );
+    facet(
+        ctx,
+        [(x - 8.0, y), (x - 1.0, y - 5.0), (x + 4.0, y + 2.0)],
+        "#a9a186",
+    );
+    facet(
+        ctx,
+        [(x - 1.0, y - 5.0), (x + 8.0, y - 1.0), (x + 4.0, y + 2.0)],
+        "#777963",
+    );
+}
+
+fn oval(ctx: &CanvasRenderingContext2d, [x, y]: [f32; 2], [rx, ry]: [f32; 2], color: &str) {
+    trace_ellipse(ctx, x, y, rx, ry);
+    ctx.set_fill_style_str(color);
+    ctx.fill();
+}
+
+fn facet(ctx: &CanvasRenderingContext2d, [a, b, c]: [(f32, f32); 3], color: &str) {
     ctx.begin_path();
-    ctx.move_to(a.0, a.1);
-    ctx.line_to(b.0, b.1);
-    ctx.line_to(c.0, c.1);
+    ctx.move_to(a.0.into(), a.1.into());
+    ctx.line_to(b.0.into(), b.1.into());
+    ctx.line_to(c.0.into(), c.1.into());
     ctx.close_path();
     ctx.set_fill_style_str(color);
     ctx.fill();

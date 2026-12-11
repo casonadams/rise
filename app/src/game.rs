@@ -4,13 +4,13 @@ use std::time::Duration;
 
 use async_channel::{Receiver, Sender};
 use nsh_core::prelude::*;
-use rise_core::{Command, Nation, TICKS_PER_SECOND, TechTrack, UnitKind};
+use rise_core::{Command, Nation, ResearchOrder, TICKS_PER_SECOND, UnitKind};
 use rise_net::{RoomCode, SeatInfo};
 use rise_render::SelectRect;
 #[cfg(target_arch = "wasm32")]
 use rise_render::canvas2d::Canvas2dRenderer;
 
-use crate::match_state::{BuildChoice, HudState, MatchState};
+use crate::match_state::{BuildChoice, HudState, MatchState, QuickSelect};
 use crate::net_session::{
     NetUpdate, SessionMode, bind_guest, bind_host, public_lobby, refresh_public_room,
 };
@@ -34,13 +34,24 @@ pub(crate) enum Action {
     Hover { x: f32, y: f32 },
     BoxPreview(SelectRect),
     BoxSelect(SelectRect),
-    CancelMode,
+    QuickSelect(QuickSelect),
+    Tactical(TacticalAction),
     Pan { dx: f32, dy: f32 },
     Zoom { delta: f32 },
     QueueTrain(UnitKind),
     StartBuild(BuildChoice),
-    Research(TechTrack),
+    Research(ResearchOrder),
     AdvanceAge,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum TacticalAction {
+    AssignGroup(usize),
+    RecallGroup(usize),
+    StartAttack,
+    StartGarrison,
+    Ungarrison,
+    Cancel,
 }
 
 #[derive(Clone, Copy)]
@@ -212,7 +223,8 @@ async fn handle_action(ctrl: Controller, rt: &Rc<RefCell<Runtime>>, action: Acti
         | Action::Hover { .. }
         | Action::BoxPreview(_)
         | Action::BoxSelect(_)
-        | Action::CancelMode
+        | Action::QuickSelect(_)
+        | Action::Tactical(_)
         | Action::Pan { .. }
         | Action::Zoom { .. }
         | Action::QueueTrain(_)
@@ -313,9 +325,12 @@ fn apply_match_action(ctrl: Controller, m: &mut MatchState, action: &Action) {
             m.handle_box_select(rect);
             ctrl.hud.set(m.hud());
         }
-        Action::CancelMode => {
-            m.build_mode = None;
-            m.select_rect = None;
+        Action::QuickSelect(target) => {
+            m.quick_select(target);
+            ctrl.hud.set(m.hud());
+        }
+        Action::Tactical(action) => {
+            apply_tactical_action(m, action);
             ctrl.hud.set(m.hud());
         }
         Action::Pan { dx, dy } => m.camera.pan_screen(dx, dy),
@@ -325,10 +340,10 @@ fn apply_match_action(ctrl: Controller, m: &mut MatchState, action: &Action) {
         }
         Action::QueueTrain(kind) => m.queue_train(kind),
         Action::StartBuild(choice) => {
-            m.build_mode = Some(choice);
+            m.start_build(choice);
             ctrl.hud.set(m.hud());
         }
-        Action::Research(track) => m.pending_commands.push(Command::Research(track)),
+        Action::Research(order) => m.pending_commands.push(Command::Research(order)),
         Action::AdvanceAge => m.pending_commands.push(Command::AdvanceAge),
         Action::StartSolo { .. }
         | Action::HostOnline { .. }
@@ -336,6 +351,17 @@ fn apply_match_action(ctrl: Controller, m: &mut MatchState, action: &Action) {
         | Action::AddAi
         | Action::StartLobbyMatch
         | Action::Leave => {}
+    }
+}
+
+fn apply_tactical_action(m: &mut MatchState, action: TacticalAction) {
+    match action {
+        TacticalAction::AssignGroup(slot) => m.assign_group(slot),
+        TacticalAction::RecallGroup(slot) => m.recall_group(slot),
+        TacticalAction::StartAttack => m.start_attack_targeting(),
+        TacticalAction::StartGarrison => m.start_garrison_targeting(),
+        TacticalAction::Ungarrison => m.ungarrison(),
+        TacticalAction::Cancel => m.cancel_mode(),
     }
 }
 

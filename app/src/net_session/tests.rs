@@ -93,7 +93,7 @@ async fn real_loopback_host_guest_session_roundtrip() {
 
         let state = MatchState::from_seats(77, &host.seats(), FactionId(0));
         let host_command = Command::AdvanceAge;
-        let guest_command = Command::Research(TechTrack::Military);
+        let guest_command = Command::research(TechTrack::Military);
         assert!(host.submit_turn(0, vec![host_command.clone()], None, &state.world).is_empty());
         guest.submit_turn(0, vec![guest_command.clone()], None, &state.world);
         let committed = until(|| {

@@ -120,8 +120,9 @@ fn next_opening_research(world: &World, state: &Faction) -> Option<Command> {
         return None;
     }
     Some(match project {
-        ResearchProject::Technology(track) => Command::Research(track),
+        ResearchProject::Technology(track) => Command::research(track),
         ResearchProject::AdvanceTo(_) => Command::AdvanceAge,
+        ResearchProject::Allegiance => return None,
     })
 }
 

@@ -5,11 +5,14 @@ use nsh_core::{
     ApproxTextEngine, Core, EventKind, EventPayload, MountBatch, MountItem, NodeId, Points, Size,
     element::Root, prelude::*,
 };
-use rise_core::{BuildingKind, FactionId, TechTrack};
+use rise_core::sim::AllegianceStatus;
+use rise_core::{
+    BuildingKind, EntityId, FactionId, ResearchOrder, Resources, TICKS_PER_SECOND, TechTrack,
+};
 use rise_net::{PlayerId, RoomCode, SeatInfo, SeatKind};
 
 use crate::game::{Action, Controller, Screen};
-use crate::match_state::HudState;
+use crate::match_state::{BuildChoice, HudState, QuickSelect, TowerResearch};
 
 #[derive(Clone, Copy)]
 enum Fixture {
@@ -17,6 +20,8 @@ enum Fixture {
     HostLobby,
     GuestLobby,
     SelectedLibrary,
+    SelectedCitizen,
+    SelectedWatchtower(AllegianceStatus),
 }
 
 thread_local! {
@@ -28,35 +33,7 @@ thread_local! {
 fn TestHarness() -> impl IntoElement {
     let (ctrl, actions) = Controller::for_ui_test();
     TEST_ACTIONS.with(|state| *state.borrow_mut() = Some(actions));
-    match FIXTURE.with(std::cell::Cell::get) {
-        Fixture::Home => {}
-        Fixture::SelectedLibrary => {
-            ctrl.hud.set(HudState {
-                selected_building: Some(BuildingKind::Library),
-                selected_count: 1,
-                selected_label: "Library".into(),
-                ..HudState::default()
-            });
-            ctrl.screen.set(Screen::Playing);
-        }
-        Fixture::HostLobby | Fixture::GuestLobby => {
-            ctrl.room_code
-                .set(Some(RoomCode::parse("ABC234").expect("valid room code")));
-            ctrl.seats.set(vec![SeatInfo {
-                faction: FactionId(0),
-                name: "Rome".into(),
-                kind: SeatKind::Human {
-                    player: PlayerId([1; 32]),
-                    connected: true,
-                },
-            }]);
-            ctrl.is_host.set(matches!(
-                FIXTURE.with(std::cell::Cell::get),
-                Fixture::HostLobby
-            ));
-            ctrl.screen.set(Screen::Lobby);
-        }
-    }
+    configure_fixture(ctrl, FIXTURE.with(std::cell::Cell::get));
     view().child(super::root(ctrl)).child(
         view()
             .on_press(move || {
@@ -78,6 +55,53 @@ fn TestHarness() -> impl IntoElement {
             })
             .child(text("Update Seats")),
     )
+}
+
+fn configure_fixture(ctrl: Controller, fixture: Fixture) {
+    match fixture {
+        Fixture::Home => {}
+        Fixture::SelectedLibrary | Fixture::SelectedCitizen => {
+            let citizen = matches!(fixture, Fixture::SelectedCitizen);
+            ctrl.hud.set(HudState {
+                can_build: citizen,
+                selected_building: (!citizen).then_some(BuildingKind::Library),
+                selected_count: 1,
+                selected_label: if citizen { "Citizen" } else { "Library" }.into(),
+                idle_citizens: if citizen { 2 } else { 0 },
+                ..HudState::default()
+            });
+            ctrl.screen.set(Screen::Playing);
+        }
+        Fixture::SelectedWatchtower(allegiance) => {
+            ctrl.hud.set(HudState {
+                selected_building: Some(BuildingKind::Watchtower),
+                tower_research: Some(TowerResearch {
+                    tower: EntityId(42),
+                    allegiance,
+                    cost: Resources::new(0, 0, 17, 23, 0, 0),
+                    damage: 9,
+                }),
+                selected_count: 1,
+                selected_label: "Watchtower".into(),
+                ..HudState::default()
+            });
+            ctrl.screen.set(Screen::Playing);
+        }
+        Fixture::HostLobby | Fixture::GuestLobby => {
+            ctrl.room_code
+                .set(Some(RoomCode::parse("ABC234").expect("valid room code")));
+            ctrl.seats.set(vec![SeatInfo {
+                faction: FactionId(0),
+                name: "Rome".into(),
+                kind: SeatKind::Human {
+                    player: PlayerId([1; 32]),
+                    connected: true,
+                },
+            }]);
+            ctrl.is_host.set(matches!(fixture, Fixture::HostLobby));
+            ctrl.screen.set(Screen::Lobby);
+        }
+    }
 }
 
 fn mount_test_ui(fixture: Fixture) -> (Core<ApproxTextEngine>, MountBatch) {
@@ -202,6 +226,45 @@ fn mounted_guest_has_only_leave_and_dispatches_it() {
 fn selecting_a_library_opens_the_research_palette() {
     assert!(matches!(
         press_in_fixture(Fixture::SelectedLibrary, "Civic 0"),
-        Action::Research(TechTrack::Civic)
+        Action::Research(ResearchOrder::Library(TechTrack::Civic))
+    ));
+}
+
+#[test]
+fn selecting_a_watchtower_offers_allegiance_for_that_tower() {
+    assert!(matches!(
+        press_in_fixture(Fixture::SelectedWatchtower(AllegianceStatus::Available), "Research Allegiance (17 metal, 23 wealth)"),
+        Action::Research(ResearchOrder::Allegiance { tower }) if tower == EntityId(42)
+    ));
+}
+
+#[test]
+fn watchtower_shows_allegiance_progress_and_completion() {
+    let (_, researching) = mount_test_ui(Fixture::SelectedWatchtower(
+        AllegianceStatus::Researching(TICKS_PER_SECOND + 1),
+    ));
+    assert!(text_node(&researching, "Allegiance research: 2s").is_some());
+    let (_, completed) = mount_test_ui(Fixture::SelectedWatchtower(AllegianceStatus::Complete));
+    assert!(text_node(&completed, "Allegiance complete: 9 HP attrition per pulse").is_some());
+}
+
+#[test]
+fn selecting_a_citizen_opens_the_build_palette() {
+    for (label, building) in [
+        ("Farm", BuildingKind::Farm),
+        ("Watchtower", BuildingKind::Watchtower),
+    ] {
+        assert!(matches!(
+            press_in_fixture(Fixture::SelectedCitizen, label),
+            Action::StartBuild(BuildChoice::Building(kind)) if kind == building
+        ));
+    }
+}
+
+#[test]
+fn quick_select_dispatches_the_selected_target() {
+    assert!(matches!(
+        press_in_fixture(Fixture::SelectedCitizen, "Idle Citizens  .  2"),
+        Action::QuickSelect(QuickSelect::IdleCitizen)
     ));
 }

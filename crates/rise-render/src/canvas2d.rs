@@ -3,6 +3,7 @@ mod orders;
 
 use std::f64::consts::TAU;
 
+use rise_core::sim::{AttritionState, CityStatus};
 use rise_core::{EntityId, FactionId, MerchantDeployment, UnitKind, Visibility, World};
 use wasm_bindgen::JsCast;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
@@ -11,8 +12,8 @@ use crate::camera::{IsoCamera, MINIMAP_MARGIN, MINIMAP_SIZE};
 use crate::mesh::{Mesh, Rgb, Vec3};
 use crate::primitives::{MeshKey, MeshLibrary};
 use crate::scene::{
-    FrameScene, PlacementGhost, RenderOverlay, SelectRect, faction_color, faction_rgb,
-    terrain_color,
+    DrawableBuilding, FrameScene, PlacementGhost, RenderOverlay, SelectRect, faction_color,
+    faction_rgb, terrain_color,
 };
 
 const SUN_DIR: Vec3 = Vec3::new(-0.35, 0.86, 0.48);
@@ -22,6 +23,7 @@ pub struct Canvas2dRenderer {
     canvas: HtmlCanvasElement,
     ctx: CanvasRenderingContext2d,
     meshes: MeshLibrary,
+    ground: ground::GroundTextures,
 }
 
 impl Canvas2dRenderer {
@@ -36,10 +38,12 @@ impl Canvas2dRenderer {
             .ok()??
             .dyn_into::<CanvasRenderingContext2d>()
             .ok()?;
+        let ground = ground::GroundTextures::new(&ctx, &document)?;
         Some(Self {
             canvas,
             ctx,
             meshes: MeshLibrary::default(),
+            ground,
         })
     }
 
@@ -63,7 +67,7 @@ impl Canvas2dRenderer {
         overlay: RenderOverlay,
     ) {
         let ctx = &self.ctx;
-        ctx.set_fill_style_str("#0b131d");
+        ctx.set_fill_style_str("#111613");
         ctx.fill_rect(
             0.0,
             0.0,
@@ -74,6 +78,7 @@ impl Canvas2dRenderer {
         self.draw_tiles(world, overlay.viewer, cam);
         self.draw_destinations(world, cam, selected, overlay.viewer);
         let (hw, hh) = cam.tile_half_size();
+        ctx.set_fill_style_str("#a18859");
         for (_, (x, y), _) in world.construction_sites(overlay.viewer) {
             let (sx, sy) = cam.tile_to_screen(x as f32 + 0.5, y as f32 + 0.5);
             trace_diamond(ctx, sx, sy, hw, hh);
@@ -81,10 +86,28 @@ impl Canvas2dRenderer {
         }
 
         let scene = FrameScene::build(world, overlay.viewer, cam, selected);
+        for building in &scene.buildings {
+            if building.owner == overlay.viewer && building.selected {
+                if let Some(attack) = building.kind.attack_spec() {
+                    let radius = attack.range as f32 / rise_core::FIXED_SCALE as f32;
+                    let (hw, hh) = cam.tile_half_size();
+                    trace_ellipse(
+                        ctx,
+                        building.sx,
+                        building.sy,
+                        radius * hw * 2.0_f32.sqrt(),
+                        radius * hh * 2.0_f32.sqrt(),
+                    );
+                    ctx.set_stroke_style_str("rgba(250,204,107,0.45)");
+                    ctx.set_line_width(1.5);
+                    ctx.stroke();
+                }
+            }
+        }
         self.draw_nodes(&scene, cam);
         self.draw_rare_markers(world, overlay.viewer, cam);
         self.draw_buildings(&scene, cam);
-        self.draw_units(world, &scene, cam);
+        self.draw_units(world, &scene, cam, overlay.viewer);
         if let Some(ghost) = overlay.placement {
             self.draw_placement_ghost(ghost, cam);
         }
@@ -95,8 +118,19 @@ impl Canvas2dRenderer {
     }
 
     fn draw_tiles(&self, world: &World, viewer: FactionId, cam: &IsoCamera) {
+        let ctx = &self.ctx;
+        let (ox, oy) = cam.tile_to_screen(0.0, 0.0);
+        let zoom = cam.zoom;
         let (hw, hh) = cam.tile_half_size();
         let margin = hw * 2.0;
+        ctx.save();
+        if ctx
+            .set_transform(zoom.into(), 0.0, 0.0, zoom.into(), ox.into(), oy.into())
+            .is_err()
+        {
+            ctx.restore();
+            return;
+        }
 
         for y in 0..world.map.height {
             for x in 0..world.map.width {
@@ -114,34 +148,34 @@ impl Canvas2dRenderer {
                     &TileStamp {
                         x,
                         y,
-                        sx,
-                        sy,
-                        hw,
-                        hh,
-                        zoom: cam.zoom,
+                        sx: (sx - ox) / zoom,
+                        sy: (sy - oy) / zoom,
+                        hw: hw / zoom,
+                        hh: hh / zoom,
                     },
                 );
             }
         }
+        ctx.restore();
     }
 
     fn draw_single_tile(&self, world: &World, viewer: FactionId, tile: &TileStamp) {
         let vis = world.visibility_at(viewer, tile.x, tile.y);
         let ctx = &self.ctx;
-        trace_diamond(ctx, tile.sx, tile.sy, tile.hw, tile.hh);
         if vis == Visibility::Unexplored {
-            ctx.set_fill_style_str("#0f1a28");
-            ctx.fill();
             return;
         }
         let terrain = world.map.terrain_at(tile.x, tile.y);
-        ctx.set_fill_style_str(ground::base_color(tile, terrain));
+        let in_fog = vis == Visibility::Explored;
+        trace_diamond(ctx, tile.sx, tile.sy, tile.hw + 0.45, tile.hh + 0.22);
+        if in_fog {
+            ctx.set_global_alpha(0.48);
+        }
+        self.ground.apply(ctx, terrain);
         ctx.fill();
         ground::detail(ctx, tile, terrain);
-        if vis == Visibility::Explored {
-            trace_diamond(ctx, tile.sx, tile.sy, tile.hw, tile.hh);
-            ctx.set_fill_style_str("rgba(11,19,29,0.45)");
-            ctx.fill();
+        if in_fog {
+            ctx.set_global_alpha(1.0);
         } else if let Some(owner) = world.map.owner_at(tile.x, tile.y) {
             self.draw_border(world, owner, tile);
         }
@@ -156,7 +190,6 @@ impl Canvas2dRenderer {
             sy,
             hw,
             hh,
-            zoom,
         } = *tile;
         let mut has_edge = false;
         for (nx, ny, ax, ay, bx, by) in [
@@ -177,7 +210,7 @@ impl Canvas2dRenderer {
         }
         if has_edge {
             ctx.set_stroke_style_str(&faction_color(owner));
-            ctx.set_line_width(f64::from((2.0 * zoom).max(1.0)));
+            ctx.set_line_width(2.0);
             ctx.stroke();
         }
     }
@@ -224,12 +257,64 @@ impl Canvas2dRenderer {
                     b.hp_ratio,
                 );
             }
+            self.draw_city_status(b, cam);
         }
     }
 
-    fn draw_units(&self, world: &World, scene: &FrameScene, cam: &IsoCamera) {
+    fn draw_city_status(&self, building: &DrawableBuilding, cam: &IsoCamera) {
+        if !building.is_capital
+            && !matches!(
+                building.city_status,
+                Some(CityStatus::Breached | CityStatus::Occupied { .. })
+            )
+        {
+            return;
+        }
+        let ctx = &self.ctx;
+        let y = building.sy - 32.0 * cam.zoom;
+        ctx.set_font(&format!("bold {}px sans-serif", (11.0 * cam.zoom).max(9.0)));
+        ctx.set_text_align("center");
+        if building.is_capital {
+            ctx.set_fill_style_str("#facc15");
+            let _ = ctx.fill_text("★", f64::from(building.sx), f64::from(y - 13.0 * cam.zoom));
+        }
+        match building.city_status {
+            Some(CityStatus::Breached) => {
+                ctx.set_fill_style_str("#fb923c");
+                let _ = ctx.fill_text("BREACHED", f64::from(building.sx), f64::from(y));
+            }
+            Some(CityStatus::Occupied {
+                occupier,
+                remaining_ticks,
+            }) => {
+                let seconds = remaining_ticks.div_ceil(u64::from(rise_core::TICKS_PER_SECOND));
+                let label = format!("OCCUPIED {seconds}s");
+                ctx.set_fill_style_str("#111827");
+                let width = (label.len() as f32 * 6.5 * cam.zoom).max(64.0);
+                ctx.fill_rect(
+                    f64::from(building.sx - width * 0.5),
+                    f64::from(y - 11.0 * cam.zoom),
+                    f64::from(width),
+                    f64::from(14.0 * cam.zoom),
+                );
+                ctx.set_fill_style_str(&faction_color(occupier));
+                let _ = ctx.fill_text(&label, f64::from(building.sx), f64::from(y));
+            }
+            _ => {}
+        }
+    }
+
+    fn draw_units(&self, world: &World, scene: &FrameScene, cam: &IsoCamera, viewer: FactionId) {
+        let attrition = world.attrition_field();
         for u in &scene.units {
             self.draw_shadow(u.sx, u.sy, 5.0 * cam.zoom);
+            if u.owner == viewer {
+                self.draw_attrition_marker(
+                    attrition.status(&world.units[&u.id]),
+                    (u.sx, u.sy),
+                    cam.zoom,
+                );
+            }
             self.ctx.begin_path();
             let _ = self.ctx.ellipse(
                 f64::from(u.sx),
@@ -268,6 +353,18 @@ impl Canvas2dRenderer {
                 );
             }
         }
+    }
+
+    fn draw_attrition_marker(&self, status: AttritionState, (x, y): (f32, f32), zoom: f32) {
+        let color = match status {
+            AttritionState::Safe => return,
+            AttritionState::Exposed => "#f05a45",
+            AttritionState::Supplied => "#73d9bd",
+        };
+        trace_ellipse(&self.ctx, x, y, 11.0 * zoom, 5.5 * zoom);
+        self.ctx.set_stroke_style_str(color);
+        self.ctx.set_line_width(3.0 * f64::from(zoom));
+        self.ctx.stroke();
     }
 
     fn draw_placement_ghost(&self, ghost: PlacementGhost, cam: &IsoCamera) {
@@ -451,7 +548,6 @@ struct TileStamp {
     sy: f32,
     hw: f32,
     hh: f32,
-    zoom: f32,
 }
 
 fn trace_diamond(ctx: &CanvasRenderingContext2d, sx: f32, sy: f32, hw: f32, hh: f32) {

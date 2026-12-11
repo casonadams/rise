@@ -11,16 +11,19 @@ impl Canvas2dRenderer {
         viewer: FactionId,
     ) {
         for id in selected {
-            if let Some(unit) = world.units.get(id).filter(|unit| unit.owner == viewer)
-                && let Order::MoveTo(target) = unit.order
+            if let Some((target, fill, outline)) = world
+                .units
+                .get(id)
+                .filter(|unit| unit.owner == viewer)
+                .and_then(|unit| destination_marker(unit.order))
             {
                 let (x, y) = cam.world_to_screen(target);
                 let radius = 5.0 * cam.zoom;
                 trace_diamond(&self.ctx, x, y, radius, radius * 0.55);
-                self.ctx.set_fill_style_str("#c0ffda");
+                self.ctx.set_fill_style_str(fill);
                 self.ctx.fill();
                 self.ctx.set_line_width(1.5);
-                self.ctx.set_stroke_style_str("#21513c");
+                self.ctx.set_stroke_style_str(outline);
                 self.ctx.stroke();
             } else if let Some(building) = world.buildings.get(id).filter(|b| b.owner == viewer)
                 && let Some(rally) = building.rally_point
@@ -49,5 +52,20 @@ impl Canvas2dRenderer {
         ctx.fill();
         ctx.set_line_width(scale);
         ctx.stroke();
+    }
+}
+
+fn destination_marker(order: Order) -> Option<(rise_core::Vec2, &'static str, &'static str)> {
+    match order {
+        Order::MoveTo(point) => Some((point, "#c0ffda", "#21513c")),
+        Order::AttackMove { destination, .. } => Some((destination, "#ffc08e", "#812e20")),
+        Order::Idle
+        | Order::Attack(_)
+        | Order::Gather(_)
+        | Order::Work(_)
+        | Order::Construct
+        | Order::Trade(_)
+        | Order::DeployMerchant { .. }
+        | Order::Garrison { .. } => None,
     }
 }

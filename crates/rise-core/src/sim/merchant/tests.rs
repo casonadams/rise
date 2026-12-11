@@ -104,7 +104,7 @@ fn deployment_pays_only_at_completion_and_stops_after_packing() {
     let idle = control.factions[&owner].resources;
     assert_eq!(trading.timber - idle.timber, 10);
     assert_eq!(trading.knowledge, idle.knowledge);
-    let research = Command::Research(TechTrack::Science);
+    let research = Command::research(TechTrack::Science);
     world.step(&[(owner, research.clone())]);
     control.step(&[(owner, research)]);
     assert_eq!(trading.timber - world.factions[&owner].resources.timber, 90);

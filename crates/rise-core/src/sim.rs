@@ -1,10 +1,15 @@
+mod capture;
+mod defense;
 mod expansion;
+mod garrison;
 mod merchant;
 mod movement;
 mod research;
 mod trade;
+#[cfg(test)]
+mod watchtower_tests;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
@@ -21,17 +26,19 @@ use crate::types::{
 use crate::vision::{Visibility, VisionGrid};
 use crate::wonder::{WONDER_VICTORY_POINTS, WonderKind};
 
+pub use self::capture::{CapitalSiege, CityStatus};
+#[cfg(test)]
+use self::defense::ATTRITION_INTERVAL;
+pub use self::defense::{AttritionField, AttritionState};
 use self::expansion::ConstructionSite;
+pub use self::garrison::GarrisonStatus;
 use self::research::ResearchJob;
-pub use self::research::ResearchProject;
+pub use self::research::{AllegianceStatus, ResearchProject};
 
 const DEFAULT_MAP_SIZE: i32 = 48;
 const GATHER_RANGE: i32 = FIXED_SCALE * 2;
 const AGGRO_RANGE: i32 = FIXED_SCALE * 5;
-const SUPPLY_RANGE: i32 = FIXED_SCALE * 5;
 const GATHER_AMOUNT: i32 = 8;
-const ATTRITION_INTERVAL: u64 = 40;
-const ATTRITION_DAMAGE: i32 = 3;
 const ECONOMY_INTERVAL: u64 = TICKS_PER_SECOND as u64;
 const OPENING_INCOME_PERIOD: i32 = 30;
 const OPENING_INCOME_RATE: i32 = 10;
@@ -73,6 +80,7 @@ pub struct Building {
     pub tile: (i32, i32),
     pub hp: i32,
     pub queue: VecDeque<TrainOrder>,
+    defense_cooldown: u16,
     pub rally_point: Option<Vec2>,
 }
 
@@ -95,8 +103,13 @@ pub struct World {
     pub winner: Option<FactionId>,
     next_id: u32,
     research: BTreeMap<EntityId, VecDeque<ResearchJob>>,
+    allegiance_complete: BTreeSet<FactionId>,
     construction: BTreeMap<EntityId, ConstructionSite>,
     rare_sites: BTreeMap<EntityId, RareSite>,
+    city_statuses: BTreeMap<EntityId, CityStatus>,
+    capitals: BTreeMap<FactionId, EntityId>,
+    sieges: BTreeMap<EntityId, CapitalSiege>,
+    garrisons: BTreeMap<EntityId, BTreeMap<EntityId, Unit>>,
 }
 
 impl World {
@@ -127,8 +140,13 @@ impl World {
             winner: None,
             next_id,
             research: BTreeMap::new(),
+            allegiance_complete: BTreeSet::new(),
             construction: BTreeMap::new(),
             rare_sites: BTreeMap::new(),
+            city_statuses: BTreeMap::new(),
+            capitals: BTreeMap::new(),
+            sieges: BTreeMap::new(),
+            garrisons: BTreeMap::new(),
         };
 
         let starts = starting_positions(DEFAULT_MAP_SIZE, entrants.len());
@@ -172,7 +190,8 @@ impl World {
                 }
             }
         }
-        self.spawn_building(owner, BuildingKind::City, city_tile);
+        let capital = self.spawn_building(owner, BuildingKind::City, city_tile);
+        self.capitals.insert(owner, capital);
         self.spawn_starting_workplaces(owner, city_tile);
         let (x, y) = city_tile;
         for extra in 0..i32::from(nation.spec().extra_citizens) {
@@ -236,19 +255,18 @@ impl World {
         tile: (i32, i32),
     ) -> EntityId {
         let id = self.alloc_id();
-        self.buildings.insert(
+        let building = Building {
             id,
-            Building {
-                id,
-                owner,
-                kind,
-                wonder: None,
-                tile,
-                hp: kind.spec().max_hp,
-                queue: VecDeque::new(),
-                rally_point: None,
-            },
-        );
+            owner,
+            kind,
+            wonder: None,
+            tile,
+            hp: kind.spec().max_hp,
+            queue: VecDeque::new(),
+            defense_cooldown: 0,
+            rally_point: None,
+        };
+        self.buildings.insert(id, building);
         id
     }
 
@@ -287,7 +305,7 @@ impl World {
         let base: u16 = self
             .buildings
             .values()
-            .filter(|b| b.owner == owner)
+            .filter(|b| b.owner == owner && self.city_usable(b.id))
             .map(|b| {
                 let wonder_pop = b.wonder.map_or(0, |w| w.spec().pop_cap_bonus);
                 b.kind.spec().pop_cap + wonder_pop
@@ -311,8 +329,10 @@ impl World {
         self.step_economy();
         self.step_training();
         self.step_units();
+        self.step_watchtowers();
         self.step_attrition();
         self.cleanup_destroyed();
+        self.step_captures();
         self.step_rare_income();
         self.step_construction();
         self.step_research();
@@ -333,6 +353,9 @@ impl World {
             grid.decay_to_explored();
         }
         for building in self.buildings.values() {
+            if !self.city_usable(building.id) {
+                continue;
+            }
             if let Some(grid) = self.vision.get_mut(&building.owner) {
                 grid.reveal_circle(
                     &self.map,
@@ -358,17 +381,20 @@ impl World {
         if self.factions.get(&actor).is_none_or(|f| f.defeated) {
             return;
         }
+        self.dispatch_command(actor, cmd);
+    }
+
+    fn dispatch_command(&mut self, actor: FactionId, cmd: &Command) {
         match cmd {
             Command::Move { units, target } => self.order_move(actor, units, *target),
             Command::Attack { units, target } => self.order_attack(actor, units, *target),
+            Command::AttackMove { units, target } => self.order_attack_move(actor, units, *target),
             Command::Gather { units, node } => self.order_gather(actor, units, *node),
             Command::Train { building, kind } => self.try_train(actor, *building, *kind),
             Command::Build { kind, tile } => self.try_build(actor, *kind, *tile),
             Command::BuildWonder { kind, tile } => self.try_build_wonder(actor, *kind, *tile),
             Command::SetRally { building, target } => self.set_rally(actor, *building, *target),
-            Command::Research(track) => {
-                self.queue_research(actor, ResearchProject::Technology(*track))
-            }
+            Command::Research(order) => self.apply_research_order(actor, *order),
             Command::AdvanceAge => self.try_advance_age(actor),
             Command::Work { units, building } => self.order_work(actor, units, *building),
             Command::Construct {
@@ -379,10 +405,14 @@ impl World {
             Command::DeployMerchant { merchant, site } => {
                 self.order_merchant(actor, *merchant, *site)
             }
+            Command::Shelter { city, order } => self.apply_shelter_order(actor, *city, order),
         }
     }
 
     fn set_rally(&mut self, actor: FactionId, building_id: EntityId, target: Vec2) {
+        if !self.city_usable(building_id) {
+            return;
+        }
         let clamped = self.clamp_pos(target);
         if let Some(b) = self.buildings.get_mut(&building_id)
             && b.owner == actor
@@ -495,14 +525,22 @@ impl World {
             .filter(move |b| b.owner == owner)
             .flat_map(|b| &b.queue)
             .map(|order| order.kind);
-        living.chain(queued)
+        let sheltered = self
+            .garrisons
+            .values()
+            .flat_map(|units| units.values())
+            .filter(move |unit| unit.owner == owner)
+            .map(|unit| unit.kind);
+        living.chain(queued).chain(sheltered)
     }
 
     fn try_train(&mut self, actor: FactionId, building_id: EntityId, kind: UnitKind) {
-        let can_train = self
-            .buildings
-            .get(&building_id)
-            .is_some_and(|b| b.owner == actor && b.kind.can_train(kind) && b.queue.len() < 5);
+        let can_train = self.buildings.get(&building_id).is_some_and(|b| {
+            b.owner == actor
+                && self.city_usable(b.id)
+                && b.kind.can_train(kind)
+                && b.queue.len() < 5
+        });
         if !can_train {
             return;
         }
@@ -581,7 +619,8 @@ impl World {
             | BuildingKind::Mine
             | BuildingKind::Barracks
             | BuildingKind::Library
-            | BuildingKind::Wonder => true,
+            | BuildingKind::Wonder
+            | BuildingKind::Watchtower => true,
         }
     }
 
@@ -590,6 +629,9 @@ impl World {
             return;
         }
         for building in self.buildings.values() {
+            if !self.city_usable(building.id) {
+                continue;
+            }
             let Some(faction) = self.factions.get_mut(&building.owner) else {
                 continue;
             };
@@ -644,13 +686,15 @@ impl World {
     }
 
     fn step_single_unit(&mut self, id: EntityId) {
-        let Some(unit) = self.units.get(&id).cloned() else {
+        let Some(unit) = self.units.get_mut(&id) else {
             return;
         };
-        let next_cooldown = unit.cooldown.saturating_sub(1);
-        if let Some(u) = self.units.get_mut(&id) {
-            u.cooldown = next_cooldown;
+        if unit.hp <= 0 || self.factions.get(&unit.owner).is_none_or(|f| f.defeated) {
+            return;
         }
+        unit.cooldown = unit.cooldown.saturating_sub(1);
+        let unit = unit.clone();
+        let next_cooldown = unit.cooldown;
         match unit.order {
             Order::Idle
                 if unit.kind == UnitKind::Caravan
@@ -659,19 +703,15 @@ impl World {
                 self.start_trade(&unit)
             }
             Order::Idle => self.step_idle_aggro(id, &unit),
-            Order::MoveTo(target) => {
-                let speed = self.effective_speed(&unit);
-                let next_pos = unit.pos.step_toward(target, speed);
-                if let Some(u) = self.units.get_mut(&id) {
-                    u.pos = next_pos;
-                    if next_pos == target {
-                        u.order = Order::Idle;
-                    }
-                }
-            }
+            Order::MoveTo(target) => self.step_move(&unit, target),
             Order::Gather(node_id) => self.step_gather(id, &unit, node_id, next_cooldown),
             Order::Attack(target_id) => self.step_attack(id, &unit, target_id, next_cooldown),
+            Order::AttackMove {
+                destination,
+                target,
+            } => self.step_attack_move(&unit, destination, target, next_cooldown),
             Order::Work(building) => self.step_work(&unit, building),
+            Order::Garrison { city, resume } => self.step_garrison(&unit, city, resume),
             Order::Construct
             | Order::DeployMerchant {
                 deployment: MerchantDeployment::Trading,
@@ -680,6 +720,18 @@ impl World {
             Order::Trade(route) => self.step_trade(&unit, route),
             Order::DeployMerchant { site, deployment } => {
                 self.step_merchant(&unit, site, deployment)
+            }
+        }
+    }
+
+    fn step_move(&mut self, unit: &Unit, destination: Vec2) {
+        let next = unit
+            .pos
+            .step_toward(destination, self.effective_speed(unit));
+        if let Some(u) = self.units.get_mut(&unit.id) {
+            u.pos = next;
+            if next == destination {
+                u.order = Order::Idle;
             }
         }
     }
@@ -764,8 +816,93 @@ impl World {
         }
     }
 
+    // Pursuit only advances toward the assigned slot, so a retreating enemy cannot
+    // drag the formation indefinitely away from its destination.
+    fn step_attack_move(
+        &mut self,
+        unit: &Unit,
+        destination: Vec2,
+        current_target: Option<EntityId>,
+        cooldown: u16,
+    ) {
+        let eligible = |owner: FactionId, hp: i32, pos: Vec2| {
+            let (x, y) = pos.to_tile();
+            owner != unit.owner
+                && hp > 0
+                && unit.pos.distance(pos) <= AGGRO_RANGE
+                && self.visibility_at(unit.owner, x, y) == Visibility::Visible
+                && (unit.pos.distance(pos) <= unit.kind.spec().range
+                    || pos.distance_sq(destination) < unit.pos.distance_sq(destination))
+        };
+        let retained = current_target.and_then(|id| {
+            self.units
+                .get(&id)
+                .map(|u| (u.owner, u.hp, u.pos))
+                .or_else(|| self.buildings.get(&id).map(|b| (b.owner, b.hp, b.center())))
+                .filter(|&(owner, hp, pos)| eligible(owner, hp, pos))
+                .map(|_| id)
+        });
+        let target = if self.tick.0.is_multiple_of(4) {
+            self.units
+                .values()
+                .filter(|other| eligible(other.owner, other.hp, other.pos))
+                .min_by_key(|other| {
+                    (
+                        Some(other.id) != retained,
+                        unit.pos.distance_sq(other.pos),
+                        other.id,
+                    )
+                })
+                .map(|other| other.id)
+                .or_else(|| {
+                    self.buildings
+                        .values()
+                        .filter(|building| eligible(building.owner, building.hp, building.center()))
+                        .min_by_key(|building| {
+                            (
+                                Some(building.id) != retained,
+                                unit.pos.distance_sq(building.center()),
+                                building.id,
+                            )
+                        })
+                        .map(|building| building.id)
+                })
+        } else {
+            retained
+        };
+        if let Some(u) = self.units.get_mut(&unit.id) {
+            u.order = Order::AttackMove {
+                destination,
+                target,
+            };
+        }
+        if let Some(target) = target {
+            self.step_attack(unit.id, unit, target, cooldown);
+        } else {
+            self.step_move(unit, destination);
+        }
+    }
+
     fn step_attack(&mut self, id: EntityId, unit: &Unit, target_id: EntityId, cooldown: u16) {
-        let target_pos = self.entity_position(target_id);
+        if let Some(center) = self.infantry_capture_target(unit, target_id) {
+            if unit.pos.distance(center) > capture::CAPTURE_RADIUS {
+                self.step_move(unit, center);
+            } else if let Some(u) = self.units.get_mut(&id) {
+                u.order = Order::Idle;
+            }
+            return;
+        }
+        let target_pos = self
+            .units
+            .get(&target_id)
+            .filter(|target| target.owner != unit.owner && target.hp > 0)
+            .map(|target| target.pos)
+            .or_else(|| {
+                self.buildings
+                    .get(&target_id)
+                    .filter(|target| target.owner != unit.owner && target.hp > 0)
+                    .map(Building::center)
+            });
         let Some(target_pos) = target_pos else {
             if let Some(u) = self.units.get_mut(&id) {
                 u.order = Order::Idle;
@@ -780,20 +917,24 @@ impl World {
             return;
         }
         if unit.pos.distance(target_pos) > spec.range {
-            let speed = self.effective_speed(unit);
-            let next_pos = unit.pos.step_toward(target_pos, speed);
-            if let Some(u) = self.units.get_mut(&id) {
-                u.pos = next_pos;
-            }
+            self.step_move(unit, target_pos);
             return;
         }
         if cooldown == 0 {
             let damage = self.compute_attack_damage(unit, target_id);
-            self.apply_attack_damage(unit.owner, target_id, damage);
+            self.apply_attack_damage(target_id, damage);
             if let Some(u) = self.units.get_mut(&id) {
                 u.cooldown = spec.cooldown_ticks;
             }
         }
+    }
+
+    fn infantry_capture_target(&self, unit: &Unit, target_id: EntityId) -> Option<Vec2> {
+        if !capture::is_capture_infantry(unit.kind) {
+            return None;
+        }
+        let status = self.visible_city_status(unit.owner, target_id)?;
+        (status != CityStatus::Secure).then(|| self.buildings[&target_id].center())
     }
 
     fn compute_attack_damage(&self, attacker: &Unit, target_id: EntityId) -> i32 {
@@ -822,62 +963,27 @@ impl World {
         (scaled as i32).max(1)
     }
 
-    fn apply_attack_damage(&mut self, attacker: FactionId, target_id: EntityId, damage: i32) {
+    fn apply_attack_damage(&mut self, target_id: EntityId, damage: i32) {
         if let Some(target_unit) = self.units.get_mut(&target_id) {
             target_unit.hp -= damage;
             return;
         }
-        let captured_city = if let Some(target_building) = self.buildings.get_mut(&target_id) {
+        let breached = if let Some(target_building) = self.buildings.get_mut(&target_id) {
             target_building.hp -= damage;
-            if target_building.kind == BuildingKind::City && target_building.hp <= 0 {
-                target_building.owner = attacker;
-                target_building.hp = (BuildingKind::City.spec().max_hp / 4).max(1);
-                target_building.queue.clear();
-                true
-            } else {
-                false
-            }
+            target_building.kind == BuildingKind::City && target_building.hp <= 0
         } else {
             false
         };
-        if captured_city {
-            self.recompute_borders();
-            self.recompute_vision();
-        }
-    }
-
-    fn step_attrition(&mut self) {
-        if !self.tick.0.is_multiple_of(ATTRITION_INTERVAL) {
-            return;
-        }
-        let wagons: Vec<(FactionId, Vec2)> = self
-            .units
-            .values()
-            .filter(|u| u.kind == UnitKind::SupplyWagon)
-            .map(|u| (u.owner, u.pos))
-            .collect();
-        for unit in self.units.values_mut() {
-            if unit.kind == UnitKind::Scout {
-                continue;
-            }
-            let (tx, ty) = unit.pos.to_tile();
-            let in_hostile = self
-                .map
-                .owner_at(tx, ty)
-                .is_some_and(|owner| owner != unit.owner);
-            let supplied = wagons
-                .iter()
-                .any(|&(owner, pos)| owner == unit.owner && unit.pos.distance(pos) <= SUPPLY_RANGE);
-            if in_hostile && !supplied {
-                unit.hp -= ATTRITION_DAMAGE;
-            }
+        if breached {
+            self.breach_city(target_id);
         }
     }
 
     fn cleanup_destroyed(&mut self) {
         self.units.retain(|_, u| u.hp > 0);
         let prev_buildings = self.buildings.len();
-        self.buildings.retain(|_, b| b.hp > 0);
+        self.buildings
+            .retain(|_, b| b.hp > 0 || b.kind == BuildingKind::City);
         self.nodes.retain(|_, n| n.remaining > 0);
         if self.buildings.len() != prev_buildings {
             self.recompute_borders();
@@ -885,14 +991,22 @@ impl World {
     }
 
     fn update_victory(&mut self) {
+        let mut newly_defeated = Vec::new();
         for (&fid, faction) in &mut self.factions {
             let has_city = self
                 .buildings
                 .values()
                 .any(|b| b.owner == fid && b.kind == BuildingKind::City);
-            if !has_city {
+            if !faction.defeated
+                && !has_city
+                && !self.sieges.values().any(|siege| siege.defender == fid)
+            {
                 faction.defeated = true;
+                newly_defeated.push(fid);
             }
+        }
+        for owner in newly_defeated {
+            self.remove_faction_garrisons(owner);
         }
         let alive: Vec<FactionId> = self
             .factions
@@ -906,8 +1020,11 @@ impl World {
         }
         if let Some(&fid) = self
             .factions
-            .keys()
-            .find(|&&f| self.wonder_points(f) >= WONDER_VICTORY_POINTS)
+            .iter()
+            .find(|&(&id, faction)| {
+                !faction.defeated && self.wonder_points(id) >= WONDER_VICTORY_POINTS
+            })
+            .map(|(id, _)| id)
         {
             self.winner = Some(fid);
         }
@@ -915,7 +1032,7 @@ impl World {
 
     pub fn recompute_borders(&mut self) {
         self.map.owners.fill(None);
-        let emitters: Vec<(FactionId, (i32, i32), i32)> = self
+        let emitters: Vec<_> = self
             .buildings
             .values()
             .filter(|b| b.kind.spec().border_radius > 0)
@@ -924,7 +1041,11 @@ impl World {
                     .factions
                     .get(&b.owner)
                     .map_or(0, |f| f.tech.border_bonus() + f.nation.spec().border_bonus);
-                (b.owner, b.tile, b.kind.spec().border_radius + bonus)
+                (
+                    self.city_usable(b.id).then_some(b.owner),
+                    b.tile,
+                    b.kind.spec().border_radius + bonus,
+                )
             })
             .collect();
 
@@ -939,14 +1060,6 @@ impl World {
                     self.map.owners[idx] = Some(owner);
                 }
             }
-        }
-    }
-
-    fn entity_position(&self, id: EntityId) -> Option<Vec2> {
-        if let Some(u) = self.units.get(&id) {
-            Some(u.pos)
-        } else {
-            self.buildings.get(&id).map(Building::center)
         }
     }
 
@@ -969,7 +1082,7 @@ impl World {
 fn nearest_border_owner(
     x: i32,
     y: i32,
-    emitters: &[(FactionId, (i32, i32), i32)],
+    emitters: &[(Option<FactionId>, (i32, i32), i32)],
 ) -> Option<FactionId> {
     emitters
         .iter()
@@ -980,7 +1093,7 @@ fn nearest_border_owner(
             (dist_sq <= radius * radius).then_some((owner, dist_sq))
         })
         .min_by_key(|&(_, dist_sq)| dist_sq)
-        .map(|(owner, _)| owner)
+        .and_then(|(owner, _)| owner)
 }
 
 fn credit_opening_income(faction: &mut Faction, kind: ResourceKind, tick: Tick) {
@@ -1207,20 +1320,17 @@ mod tests {
     }
 
     #[test]
-    fn enemy_units_in_hostile_borders_suffer_attrition() {
+    fn hostile_borders_damage_invaders_only_after_allegiance() {
         let mut world = World::new_skirmish(5, &["Rome", "Egypt"]);
-        let enemy_city = world
-            .buildings
-            .values()
-            .find(|b| b.owner == FactionId(1) && b.kind == BuildingKind::City)
-            .unwrap()
-            .tile;
-        let invader = world.spawn_unit(
-            FactionId(0),
-            UnitKind::Hoplite,
-            Vec2::from_tile(enemy_city.0 - 2, enemy_city.1),
-        );
+        let defender = FactionId(1);
+        let center = world.buildings[&world.capitals[&defender]].center();
+        let invader = world.spawn_unit(FactionId(0), UnitKind::Hoplite, center);
         let hp_before = world.units[&invader].hp;
+        for _ in 0..ATTRITION_INTERVAL {
+            world.step(&[]);
+        }
+        assert_eq!(world.units[&invader].hp, hp_before);
+        world.allegiance_complete.insert(defender);
         for _ in 0..ATTRITION_INTERVAL {
             world.step(&[]);
         }
@@ -1231,13 +1341,13 @@ mod tests {
     fn classical_requires_two_completed_technologies_then_finishes_on_time() {
         let mut world = World::new_skirmish(11, &["Rome"]);
         let owner = FactionId(0);
-        world.step(&[(owner, Command::Research(TechTrack::Military))]);
+        world.step(&[(owner, Command::research(TechTrack::Military))]);
         for _ in 1..267 {
             world.step(&[]);
         }
         let food = world.factions[&owner].resources.food;
         world.step(&[
-            (owner, Command::Research(TechTrack::Commerce)),
+            (owner, Command::research(TechTrack::Commerce)),
             (owner, Command::AdvanceAge),
         ]);
         assert_eq!(world.factions[&owner].tech.commerce, 0);
@@ -1262,9 +1372,9 @@ mod tests {
         let mut world = World::new_skirmish(19, &["Rome"]);
         let owner = FactionId(0);
         world.step(&[
-            (owner, Command::Research(TechTrack::Science)),
-            (owner, Command::Research(TechTrack::Civic)),
-            (owner, Command::Research(TechTrack::Science)),
+            (owner, Command::research(TechTrack::Science)),
+            (owner, Command::research(TechTrack::Civic)),
+            (owner, Command::research(TechTrack::Science)),
         ]);
         assert_eq!(world.factions[&owner].resources.timber, 130);
         for _ in 1..267 {
@@ -1284,7 +1394,7 @@ mod tests {
     fn destroying_a_library_discards_its_projects() {
         let mut world = World::new_skirmish(19, &["Rome"]);
         let owner = FactionId(0);
-        world.step(&[(owner, Command::Research(TechTrack::Civic))]);
+        world.step(&[(owner, Command::research(TechTrack::Civic))]);
 
         let library = world
             .buildings
@@ -1305,8 +1415,8 @@ mod tests {
         let owner = FactionId(0);
         world.spawn_building(owner, BuildingKind::Library, (8, 14));
         world.step(&[
-            (owner, Command::Research(TechTrack::Military)),
-            (owner, Command::Research(TechTrack::Civic)),
+            (owner, Command::research(TechTrack::Military)),
+            (owner, Command::research(TechTrack::Civic)),
         ]);
         for _ in 1..267 {
             world.step(&[]);
@@ -1327,7 +1437,7 @@ mod tests {
         world.buildings.remove(&library);
         world.factions.get_mut(&FactionId(0)).unwrap().resources =
             Resources::new(500, 500, 500, 500, 500, 0);
-        world.step(&[(FactionId(0), Command::Research(TechTrack::Civic))]);
+        world.step(&[(FactionId(0), Command::research(TechTrack::Civic))]);
         assert_eq!(world.factions[&FactionId(0)].resources.food, 500);
         assert_eq!(world.factions[&FactionId(0)].tech.civic, 0);
 
@@ -1350,7 +1460,7 @@ mod tests {
             .iter()
             .filter(|&&o| o == Some(FactionId(0)))
             .count();
-        world.step(&[(FactionId(0), Command::Research(TechTrack::Civic))]);
+        world.step(&[(FactionId(0), Command::research(TechTrack::Civic))]);
         assert_eq!(world.factions[&FactionId(0)].tech.civic, 0);
         for _ in 1..267 {
             world.step(&[]);
@@ -1366,29 +1476,31 @@ mod tests {
     }
 
     #[test]
-    fn reducing_enemy_city_to_zero_hp_captures_it_and_wins_match() {
+    fn infantry_attack_occupies_a_breached_city_without_winning() {
+        let (owner, defender) = (FactionId(0), FactionId(1));
         let mut world = World::new_skirmish(23, &["Rome", "Egypt"]);
-        let enemy_city = world
-            .buildings
-            .values()
-            .find(|b| b.owner == FactionId(1) && b.kind == BuildingKind::City)
-            .unwrap()
-            .id;
-        let city_pos = world.buildings[&enemy_city].center();
-        world.buildings.get_mut(&enemy_city).unwrap().hp = 10;
-
-        let attacker = world.spawn_unit(FactionId(0), UnitKind::Hoplite, city_pos);
+        let enemy_city = world.capitals[&defender];
+        let city = world.buildings.get_mut(&enemy_city).unwrap();
+        city.hp = 10;
+        let pos = city.center();
+        let attacker = world.spawn_unit(owner, UnitKind::Hoplite, pos);
         world.step(&[(
-            FactionId(0),
+            owner,
             Command::Attack {
                 units: vec![attacker],
                 target: enemy_city,
             },
         )]);
 
-        assert_eq!(world.buildings[&enemy_city].owner, FactionId(0));
-        assert!(world.buildings[&enemy_city].hp > 0);
-        assert_eq!(world.winner, Some(FactionId(0)));
+        assert_eq!(world.buildings[&enemy_city].owner, defender);
+        assert_eq!(
+            world.city_status(enemy_city),
+            Some(CityStatus::Occupied {
+                occupier: owner,
+                remaining_ticks: 120 * TICKS_PER_SECOND as u64
+            })
+        );
+        assert_eq!(world.winner, None);
     }
 
     #[test]
@@ -1521,6 +1633,7 @@ mod tests {
     #[test]
     fn supply_wagon_protects_nearby_units_from_hostile_attrition() {
         let mut world = World::new_skirmish(67, &["Rome", "Egypt"]);
+        world.allegiance_complete.insert(FactionId(1));
         let enemy_city = world
             .buildings
             .values()
@@ -1569,5 +1682,154 @@ mod tests {
         )]);
         let damage = hp_before - world.buildings[&enemy_city].hp;
         assert!(damage >= UnitKind::Siege.spec().attack * 2);
+    }
+    #[test]
+    fn attack_move_engages_and_resumes_its_slot_after_target_dies_or_escapes() {
+        let mut world = World::new_skirmish(81, &["Rome", "Egypt"]);
+        let owner = FactionId(0);
+        let start = Vec2::from_tile(20, 20);
+        let destination = Vec2::from_tile(30, 20);
+        let attacker = world.spawn_unit(owner, UnitKind::Hoplite, start);
+        let enemy = world.spawn_unit(FactionId(1), UnitKind::Citizen, Vec2::from_tile(21, 20));
+        world.recompute_vision();
+        world.apply_command(
+            owner,
+            &Command::AttackMove {
+                units: vec![attacker],
+                target: destination,
+            },
+        );
+        let hp = world.units[&enemy].hp;
+        world.step_single_unit(attacker);
+        assert!(world.units[&enemy].hp < hp);
+        assert_eq!(
+            world.units[&attacker].order,
+            Order::AttackMove {
+                destination,
+                target: Some(enemy)
+            }
+        );
+
+        world.units.get_mut(&enemy).unwrap().pos = Vec2::from_tile(40, 20);
+        let before = world.units[&attacker].pos;
+        world.step_single_unit(attacker);
+        assert!(
+            world.units[&attacker].pos.distance_sq(destination) < before.distance_sq(destination)
+        );
+        assert_eq!(
+            world.units[&attacker].order,
+            Order::AttackMove {
+                destination,
+                target: None
+            }
+        );
+
+        world.units.get_mut(&enemy).unwrap().pos = Vec2::from_tile(21, 20);
+        world.units.get_mut(&enemy).unwrap().hp = 0;
+        world.step_single_unit(attacker);
+        assert_eq!(
+            world.units[&attacker].order,
+            Order::AttackMove {
+                destination,
+                target: None
+            }
+        );
+    }
+
+    #[test]
+    fn attack_move_requires_vision_and_does_not_chase_away_from_destination() {
+        let mut world = World::new_skirmish(82, &["Rome", "Egypt"]);
+        let owner = FactionId(0);
+        let attacker = world.spawn_unit(owner, UnitKind::Hoplite, Vec2::from_tile(20, 20));
+        let enemy = world.spawn_unit(FactionId(1), UnitKind::Citizen, Vec2::from_tile(23, 20));
+        let destination = Vec2::from_tile(30, 20);
+        world.vision.get_mut(&owner).unwrap().decay_to_explored();
+        world.apply_command(
+            owner,
+            &Command::AttackMove {
+                units: vec![attacker],
+                target: destination,
+            },
+        );
+        world.step_single_unit(attacker);
+        assert_eq!(
+            world.units[&attacker].order,
+            Order::AttackMove {
+                destination,
+                target: None
+            }
+        );
+        world.recompute_vision();
+        world.step_single_unit(attacker);
+        assert_eq!(
+            world.units[&attacker].order,
+            Order::AttackMove {
+                destination,
+                target: Some(enemy)
+            }
+        );
+        world.vision.get_mut(&owner).unwrap().decay_to_explored();
+        world.step_single_unit(attacker);
+        assert_eq!(
+            world.units[&attacker].order,
+            Order::AttackMove {
+                destination,
+                target: None
+            }
+        );
+        world.units.get_mut(&enemy).unwrap().pos = Vec2::from_tile(17, 20);
+        world.recompute_vision();
+        let before = world.units[&attacker].pos;
+        world.step_single_unit(attacker);
+        assert!(world.units[&attacker].pos.x > before.x);
+        assert_eq!(
+            world.units[&attacker].order,
+            Order::AttackMove {
+                destination,
+                target: None
+            }
+        );
+    }
+
+    #[test]
+    fn attack_move_breaches_a_city_without_continuing_to_damage_it() {
+        let mut world = World::new_skirmish(83, &["Rome", "Egypt"]);
+        let owner = FactionId(0);
+        let city = world
+            .buildings
+            .values()
+            .find(|building| building.owner == FactionId(1) && building.kind == BuildingKind::City)
+            .unwrap()
+            .id;
+        let pos = world.buildings[&city].center();
+        world.units.retain(|_, unit| unit.owner != FactionId(1));
+        let attacker = world.spawn_unit(owner, UnitKind::Hoplite, pos);
+        let second = world.spawn_unit(owner, UnitKind::Hoplite, pos);
+        let focused = world.spawn_unit(owner, UnitKind::Hoplite, pos);
+        world.apply_command(
+            owner,
+            &Command::Attack {
+                units: vec![focused],
+                target: city,
+            },
+        );
+        world.buildings.get_mut(&city).unwrap().hp = 1;
+        world.recompute_vision();
+        let destination = Vec2::new(pos.x + FIXED_SCALE, pos.y);
+        world.apply_command(
+            owner,
+            &Command::AttackMove {
+                units: vec![attacker, second],
+                target: destination,
+            },
+        );
+        world.step_single_unit(attacker);
+        assert_eq!(world.city_status(city), Some(CityStatus::Breached));
+        let breached_hp = world.buildings[&city].hp;
+        world.step_single_unit(second);
+        world.step_single_unit(attacker);
+        world.step_single_unit(focused);
+        assert_eq!(world.units[&focused].order, Order::Idle);
+        assert_eq!(world.buildings[&city].hp, breached_hp);
     }
 }

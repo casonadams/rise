@@ -1,5 +1,22 @@
 const DRAG_THRESHOLD = 6;
 const PAN_STEP = 36;
+const PANS = {
+  KeyW: [0, PAN_STEP],
+  ArrowUp: [0, PAN_STEP],
+  KeyS: [0, -PAN_STEP],
+  ArrowDown: [0, -PAN_STEP],
+  KeyA: [PAN_STEP, 0],
+  ArrowLeft: [PAN_STEP, 0],
+  KeyD: [-PAN_STEP, 0],
+  ArrowRight: [-PAN_STEP, 0],
+};
+const QUICK_SELECT = {
+  c: "city",
+  l: "library",
+  "'": "scout",
+  ",": "military",
+  ".": "idle_citizen",
+};
 
 export function createHost(player) {
   player.registerComponent("rise.viewport", (ctx) => makeViewport(ctx));
@@ -99,24 +116,47 @@ function dragDistance(rect) {
   return Math.hypot(rect.x1 - rect.x0, rect.y1 - rect.y0);
 }
 
+function ignoreGameKey(e) {
+  return (
+    e.defaultPrevented ||
+    e.isComposing ||
+    e.altKey ||
+    e.target?.isContentEditable ||
+    e.target?.matches?.("input, textarea, select")
+  );
+}
+
 function handleKey(ctx, e) {
-  if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) {
+  if (ignoreGameKey(e)) return;
+  if (handleControlGroup(ctx, e) || e.ctrlKey || e.metaKey) {
     return;
   }
-  const pans = {
-    KeyW: [0, PAN_STEP],
-    ArrowUp: [0, PAN_STEP],
-    KeyS: [0, -PAN_STEP],
-    ArrowDown: [0, -PAN_STEP],
-    KeyA: [PAN_STEP, 0],
-    ArrowLeft: [PAN_STEP, 0],
-    KeyD: [-PAN_STEP, 0],
-    ArrowRight: [-PAN_STEP, 0],
-  };
-  const delta = pans[e.code];
+  if (e.shiftKey && e.code === "KeyA") {
+    e.preventDefault();
+    if (!e.repeat) ctx.emit("start_attack", {});
+    return;
+  }
+  const delta = PANS[e.code];
+  const key = e.key.toLowerCase();
   if (delta) {
+    e.preventDefault();
     ctx.emit("pan", { dx: delta[0], dy: delta[1] });
   } else if (e.code === "Escape") {
+    e.preventDefault();
     ctx.emit("cancel", {});
+  } else if (!e.repeat && Object.hasOwn(QUICK_SELECT, key)) {
+    e.preventDefault();
+    ctx.emit("quick_select", { target: QUICK_SELECT[key] });
   }
+}
+
+function handleControlGroup(ctx, e) {
+  if (e.shiftKey || !/^[0-9]$/.test(e.key)) return false;
+  e.preventDefault();
+  if (!e.repeat) {
+    ctx.emit(e.ctrlKey || e.metaKey ? "assign_group" : "recall_group", {
+      slot: Number(e.key),
+    });
+  }
+  return true;
 }

@@ -57,7 +57,11 @@ impl World {
     }
 
     pub(super) fn step_trade(&mut self, unit: &Unit, mut route: TradeRoute) {
-        let friendly_city = |id| self.buildings.get(&id).filter(|b| b.owner == unit.owner);
+        let friendly_city = |id| {
+            self.buildings.get(&id).filter(|b| {
+                b.owner == unit.owner && b.kind == BuildingKind::City && self.city_usable(id)
+            })
+        };
         let (Some(origin), Some(destination)) = (
             friendly_city(route.origin),
             friendly_city(route.destination),

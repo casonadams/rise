@@ -430,6 +430,7 @@ pub enum BuildingKind {
     Library,
     Wonder,
     Market,
+    Watchtower,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -444,7 +445,14 @@ pub struct BuildingSpec {
     pub passive_yield: Option<(ResourceKind, i32)>,
 }
 
-const BUILDING_SPECS: [BuildingSpec; 8] = [
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BuildingAttackSpec {
+    pub damage: i32,
+    pub range: i32,
+    pub cooldown_ticks: u16,
+}
+
+const BUILDING_SPECS: [BuildingSpec; 9] = [
     BuildingSpec {
         label: "City",
         cost: Resources::new(10, 10, 0, 0, 0, 0),
@@ -525,11 +533,33 @@ const BUILDING_SPECS: [BuildingSpec; 8] = [
         vision_radius: 6,
         passive_yield: None,
     },
+    BuildingSpec {
+        label: "Watchtower",
+        cost: Resources::new(0, 90, 30, 0, 0, 0),
+        max_hp: 450,
+        footprint: 2,
+        border_radius: 0,
+        pop_cap: 0,
+        vision_radius: 7,
+        passive_yield: None,
+    },
 ];
 
 impl BuildingKind {
     pub const fn spec(self) -> BuildingSpec {
         BUILDING_SPECS[self as usize]
+    }
+
+    pub const fn attack_spec(self) -> Option<BuildingAttackSpec> {
+        if matches!(self, Self::Watchtower) {
+            Some(BuildingAttackSpec {
+                damage: 12,
+                range: FIXED_SCALE * 6,
+                cooldown_ticks: 24,
+            })
+        } else {
+            None
+        }
     }
 
     pub const fn worker_resource(self) -> Option<ResourceKind> {
@@ -541,12 +571,13 @@ impl BuildingKind {
             | Self::Barracks
             | Self::Library
             | Self::Wonder
-            | Self::Market => None,
+            | Self::Market
+            | Self::Watchtower => None,
         }
     }
 
     pub const fn requires_builder(self) -> bool {
-        matches!(self, Self::City | Self::Market)
+        matches!(self, Self::City | Self::Market | Self::Watchtower)
     }
 
     pub const fn can_train(self, unit: UnitKind) -> bool {
@@ -591,6 +622,12 @@ pub enum MerchantDeployment {
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GarrisonAssignment {
+    Work(EntityId),
+    Gather(EntityId),
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Order {
     Idle,
     MoveTo(Vec2),
@@ -598,10 +635,18 @@ pub enum Order {
     Gather(EntityId),
     Work(EntityId),
     Construct,
+    Garrison {
+        city: EntityId,
+        resume: Option<GarrisonAssignment>,
+    },
     Trade(TradeRoute),
     DeployMerchant {
         site: EntityId,
         deployment: MerchantDeployment,
+    },
+    AttackMove {
+        destination: Vec2,
+        target: Option<EntityId>,
     },
 }
 
@@ -635,7 +680,7 @@ pub enum Command {
         building: EntityId,
         target: Vec2,
     },
-    Research(TechTrack),
+    Research(ResearchOrder),
     AdvanceAge,
     Work {
         units: Vec<EntityId>,
@@ -650,6 +695,32 @@ pub enum Command {
         merchant: EntityId,
         site: EntityId,
     },
+    AttackMove {
+        units: Vec<EntityId>,
+        target: Vec2,
+    },
+    Shelter {
+        city: EntityId,
+        order: ShelterOrder,
+    },
+}
+
+impl Command {
+    pub const fn research(track: TechTrack) -> Self {
+        Self::Research(ResearchOrder::Library(track))
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResearchOrder {
+    Library(TechTrack),
+    Allegiance { tower: EntityId },
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub enum ShelterOrder {
+    Enter(Vec<EntityId>),
+    Release,
 }
 
 #[cfg(test)]

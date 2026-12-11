@@ -2,12 +2,22 @@ use serde::{Deserialize, Serialize};
 
 use super::World;
 use crate::tech::{TechLevels, TechTrack};
-use crate::types::{Age, BuildingKind, FactionId, TICKS_PER_SECOND};
+use crate::types::{
+    Age, BuildingKind, EntityId, FactionId, ResearchOrder, Resources, TICKS_PER_SECOND,
+};
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResearchProject {
     Technology(TechTrack),
     AdvanceTo(Age),
+    Allegiance,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AllegianceStatus {
+    Available,
+    Researching(u32),
+    Complete,
 }
 
 impl ResearchProject {
@@ -15,6 +25,7 @@ impl ResearchProject {
         let frames = match self {
             Self::Technology(track) => 200 + 75 * u32::from(tech.level(track)),
             Self::AdvanceTo(age) => 250 + 150 * age as u32,
+            Self::Allegiance => 300,
         };
         // https://riseofnations.fandom.com/wiki/Frame: 15 reference frames per game second.
         (frames * TICKS_PER_SECOND * 100).div_ceil(15 * (100 + 10 * u32::from(tech.science)))
@@ -28,6 +39,64 @@ pub(super) struct ResearchJob {
 }
 
 impl World {
+    pub fn allegiance(&self, owner: FactionId) -> AllegianceStatus {
+        if self.allegiance_complete.contains(&owner) {
+            return AllegianceStatus::Complete;
+        }
+        self.research_jobs(owner)
+            .find_map(|(project, ticks)| {
+                (project == ResearchProject::Allegiance).then(|| {
+                    AllegianceStatus::Researching(
+                        ticks.unwrap_or_else(|| project.duration(self.factions[&owner].tech)),
+                    )
+                })
+            })
+            .unwrap_or(AllegianceStatus::Available)
+    }
+
+    pub fn allegiance_cost(&self, owner: FactionId) -> Resources {
+        let faction = &self.factions[&owner];
+        faction
+            .nation
+            .scale_research_cost(faction.tech.discount(Resources::new(0, 0, 60, 60, 0, 0)))
+            .scaled_percent(100 - self.rare_discount(owner, ResearchProject::Allegiance))
+    }
+
+    pub(super) fn apply_research_order(&mut self, actor: FactionId, order: ResearchOrder) {
+        match order {
+            ResearchOrder::Library(track) => {
+                self.queue_research(actor, ResearchProject::Technology(track))
+            }
+            ResearchOrder::Allegiance { tower } => self.queue_allegiance(actor, tower),
+        }
+    }
+
+    fn queue_allegiance(&mut self, actor: FactionId, tower: EntityId) {
+        if self.allegiance(actor) != AllegianceStatus::Available
+            || !self.buildings.get(&tower).is_some_and(|building| {
+                building.owner == actor
+                    && building.kind == BuildingKind::Watchtower
+                    && building.hp > 0
+            })
+        {
+            return;
+        }
+        let cost = self.allegiance_cost(actor);
+        if self
+            .factions
+            .get_mut(&actor)
+            .is_some_and(|faction| faction.resources.spend(cost))
+        {
+            self.research
+                .entry(tower)
+                .or_default()
+                .push_back(ResearchJob {
+                    project: ResearchProject::Allegiance,
+                    ticks_left: None,
+                });
+        }
+    }
+
     pub fn research_jobs(
         &self,
         owner: FactionId,
@@ -78,6 +147,7 @@ impl World {
                 .age
                 .advance_cost()
                 .map(|cost| faction.tech.discount(cost)),
+            ResearchProject::Allegiance => None,
         };
         if let Some(cost) = cost
             && faction.resources.spend(
@@ -136,6 +206,9 @@ impl World {
                 }
             }
             ResearchProject::AdvanceTo(age) => faction.age = age,
+            ResearchProject::Allegiance => {
+                self.allegiance_complete.insert(owner);
+            }
         }
     }
 }

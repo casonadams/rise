@@ -19,7 +19,8 @@ pub use sim::{Building, Faction, ResearchProject, TrainOrder, World};
 pub use tech::{MAX_TECH_LEVEL, TechLevels, TechTrack};
 pub use types::{
     Age, BuildingKind, BuildingSpec, Command, EntityId, FactionId, MerchantDeployment, Order,
-    ResourceKind, Resources, TICKS_PER_SECOND, Tick, UnitKind, UnitSpec,
+    ResearchOrder, ResourceKind, Resources, ShelterOrder, TICKS_PER_SECOND, Tick, UnitKind,
+    UnitSpec,
 };
 pub use vision::{Visibility, VisionGrid};
 pub use wonder::{WONDER_VICTORY_POINTS, WonderKind, WonderSpec};

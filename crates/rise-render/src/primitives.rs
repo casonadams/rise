@@ -42,6 +42,7 @@ impl Default for MeshLibrary {
             Building(BuildingKind::Library),
             Building(BuildingKind::Wonder),
             Building(BuildingKind::Market),
+            Building(BuildingKind::Watchtower),
             Unit(UnitKind::Citizen),
             Unit(UnitKind::Hoplite),
             Unit(UnitKind::Slinger),
@@ -91,18 +92,10 @@ fn building_mesh(kind: BuildingKind) -> Mesh {
     type Roof = (f32, f32, f32, SurfacePaint);
     let (walls, roofs): (&[Wall], &[Roof]) = match kind {
         BuildingKind::City => return settlement::city(),
-        BuildingKind::Barracks => (
-            &[(0.62, 0.0, 0.66, 0.5, STONE_DARK)],
-            &[(0.66, 0.62, 0.42, TEAM)],
-        ),
+        BuildingKind::Barracks => return settlement::barracks(),
         BuildingKind::Farm => return settlement::farm(),
-        BuildingKind::Woodcutter => (
-            &[
-                (0.52, 0.0, 0.52, 0.48, WOOD),
-                (0.12, 0.52, 0.9, 0.12, STONE_DARK),
-            ],
-            &[(0.5, 0.55, 0.32, TEAM)],
-        ),
+        BuildingKind::Woodcutter => return settlement::woodcutter(),
+        BuildingKind::Watchtower => return settlement::watchtower(),
         BuildingKind::Mine => (
             &[(0.56, 0.0, 0.55, 0.48, ORE), (0.22, 0.55, 0.82, 0.2, TEAM)],
             &[],
@@ -148,29 +141,80 @@ fn person(
         head_paint,
     );
 }
+fn dressed_person(mesh: &mut Mesh, width: f32, height: f32, helmet: bool) {
+    let cloth = SurfacePaint::Fixed(Rgb::new(211, 199, 170));
+    let leather = SurfacePaint::Fixed(Rgb::new(105, 69, 43));
+    for x in [-width * 0.55, width * 0.55] {
+        mesh.add_box(
+            Vec3::new(x - width * 0.38, 0.0, -width * 0.55),
+            Vec3::new(x + width * 0.38, height * 0.34, width * 0.55),
+            leather,
+        );
+    }
+    cube(mesh, width, height * 0.3, height, width * 0.7, cloth);
+    cube(
+        mesh,
+        width * 1.05,
+        height * 0.62,
+        height * 0.78,
+        width * 0.75,
+        TEAM,
+    );
+    for x in [-width * 1.1, width * 1.1] {
+        mesh.add_box(
+            Vec3::new(x - width * 0.23, height * 0.38, -width * 0.45),
+            Vec3::new(x + width * 0.23, height * 0.85, width * 0.45),
+            SKIN,
+        );
+    }
+    cube(
+        mesh,
+        width * 0.68,
+        height,
+        height + 0.17,
+        width * 0.68,
+        SKIN,
+    );
+    if helmet {
+        cube(
+            mesh,
+            width * 0.78,
+            height + 0.12,
+            height + 0.19,
+            width * 0.78,
+            STONE_DARK,
+        );
+    }
+}
 
 fn procedural_mesh(key: MeshKey) -> Mesh {
     let mut m = Mesh::default();
     match key {
         MeshKey::Building(kind) => return building_mesh(kind),
-        MeshKey::Unit(UnitKind::Citizen) => person(&mut m, 0.14, 0.42, 0.1, 0.62, SKIN),
+        MeshKey::Unit(UnitKind::Citizen) => return citizen(),
         MeshKey::Unit(UnitKind::Hoplite) => {
-            person(&mut m, 0.16, 0.48, 0.11, 0.68, STONE);
-            m.add_box(
-                Vec3::new(0.16, 0.12, -0.06),
-                Vec3::new(0.24, 0.52, 0.14),
-                ROOF_GOLD,
+            dressed_person(&mut m, 0.16, 0.48, true);
+            add_gear(
+                &mut m,
+                &[
+                    ([0.17, 0.12, -0.15], [0.24, 0.43, 0.15], ROOF_GOLD),
+                    ([-0.23, 0.05, -0.025], [-0.19, 0.84, 0.025], WOOD),
+                ],
             );
+            m.add_pyramid(Vec3::new(-0.21, 0.84, 0.0), 0.04, 0.1, STONE);
+            cube(&mut m, 0.04, 0.67, 0.74, 0.13, ROOF_GOLD);
         }
         MeshKey::Unit(UnitKind::Slinger) => {
-            cube(&mut m, 0.13, 0.0, 0.45, 0.13, TEAM);
-            m.add_pyramid(Vec3::new(0.0, 0.45, 0.0), 0.14, 0.22, WOOD);
+            dressed_person(&mut m, 0.13, 0.45, false);
+            add_gear(
+                &mut m,
+                &[
+                    ([0.13, 0.17, -0.12], [0.22, 0.31, 0.04], WOOD),
+                    ([-0.23, 0.35, -0.02], [-0.17, 0.59, 0.02], WOOD),
+                ],
+            );
         }
-        MeshKey::Unit(UnitKind::Cavalry) => {
-            cube(&mut m, 0.28, 0.0, 0.36, 0.16, WOOD);
-            cube(&mut m, 0.12, 0.36, 0.72, 0.12, TEAM);
-            cube(&mut m, 0.09, 0.72, 0.9, 0.09, STONE);
-        }
+        MeshKey::Unit(UnitKind::Cavalry) => return cavalry(),
         MeshKey::Unit(UnitKind::Siege) => {
             cube(&mut m, 0.34, 0.0, 0.26, 0.24, WOOD);
             cube(&mut m, 0.14, 0.26, 0.62, 0.14, STONE_DARK);
@@ -181,14 +225,7 @@ fn procedural_mesh(key: MeshKey) -> Mesh {
             cube(&mut m, 0.26, 0.22, 0.56, 0.18, STONE);
             m.add_pyramid(Vec3::new(0.0, 0.56, 0.0), 0.26, 0.16, TEAM);
         }
-        MeshKey::Unit(UnitKind::Scout) => {
-            person(&mut m, 0.12, 0.42, 0.09, 0.61, SKIN);
-            m.add_box(
-                Vec3::new(0.12, 0.0, -0.04),
-                Vec3::new(0.17, 0.73, 0.02),
-                WOOD,
-            );
-        }
+        MeshKey::Unit(UnitKind::Scout) => return scout(),
         MeshKey::Unit(UnitKind::Caravan) => {
             cube(&mut m, 0.31, 0.0, 0.22, 0.17, WOOD);
             cube(&mut m, 0.19, 0.22, 0.43, 0.15, WHEAT);
@@ -207,24 +244,111 @@ fn procedural_mesh(key: MeshKey) -> Mesh {
     m
 }
 
+fn citizen() -> Mesh {
+    equipped_villager(
+        0.14,
+        &[
+            ([0.17, 0.06, -0.03], [0.21, 0.57, 0.03], WOOD),
+            ([0.13, 0.49, -0.1], [0.25, 0.55, 0.1], STONE_DARK),
+        ],
+    )
+}
+
+fn scout() -> Mesh {
+    let mut m = equipped_villager(
+        0.12,
+        &[
+            ([-0.15, 0.22, -0.16], [0.15, 0.41, -0.09], WOOD),
+            ([0.14, 0.04, -0.03], [0.18, 0.72, 0.03], WOOD),
+        ],
+    );
+    m.add_pyramid(Vec3::new(0.16, 0.72, 0.0), 0.04, 0.09, STONE);
+    m
+}
+
+fn equipped_villager(width: f32, parts: &[Gear]) -> Mesh {
+    let mut m = Mesh::default();
+    dressed_person(&mut m, width, 0.42, false);
+    add_gear(&mut m, parts);
+    m
+}
+
+type Gear = ([f32; 3], [f32; 3], SurfacePaint);
+
+fn add_gear(mesh: &mut Mesh, parts: &[Gear]) {
+    for &([x0, y0, z0], [x1, y1, z1], paint) in parts {
+        mesh.add_box(Vec3::new(x0, y0, z0), Vec3::new(x1, y1, z1), paint);
+    }
+}
+
+fn cavalry() -> Mesh {
+    let mut m = Mesh::default();
+    let hide = SurfacePaint::Fixed(Rgb::new(123, 76, 45));
+    for x in [-0.2, 0.2] {
+        for z in [-0.11, 0.11] {
+            m.add_box(
+                Vec3::new(x - 0.05, 0.0, z - 0.04),
+                Vec3::new(x + 0.05, 0.24, z + 0.04),
+                hide,
+            );
+        }
+    }
+    cube(&mut m, 0.28, 0.2, 0.43, 0.16, hide);
+    add_gear(
+        &mut m,
+        &[
+            ([0.2, 0.34, -0.1], [0.34, 0.59, 0.1], hide),
+            ([0.28, 0.47, -0.09], [0.42, 0.59, 0.09], hide),
+            ([-0.34, 0.18, -0.04], [-0.27, 0.38, 0.04], STONE_DARK),
+        ],
+    );
+    cube(&mut m, 0.14, 0.41, 0.46, 0.17, TEAM);
+    cube(&mut m, 0.11, 0.46, 0.7, 0.1, STONE);
+    cube(&mut m, 0.08, 0.7, 0.83, 0.08, SKIN);
+    cube(&mut m, 0.09, 0.8, 0.86, 0.09, STONE_DARK);
+    add_gear(&mut m, &[([-0.18, 0.45, -0.02], [-0.14, 0.93, 0.02], WOOD)]);
+    m
+}
+
 fn resource_mesh(kind: ResourceKind) -> Mesh {
     let mut m = Mesh::default();
     match kind {
         ResourceKind::Timber => {
-            cube(&mut m, 0.09, 0.0, 0.34, 0.09, WOOD);
-            m.add_pyramid(Vec3::new(0.0, 0.3, 0.0), 0.42, 0.76, FOLIAGE);
+            cube(&mut m, 0.09, 0.0, 0.45, 0.09, WOOD);
+            for (x, z, y, size) in [
+                (-0.17, 0.0, 0.34, 0.25),
+                (0.17, 0.05, 0.38, 0.25),
+                (0.0, -0.13, 0.5, 0.26),
+            ] {
+                m.add_pyramid(Vec3::new(x, y, z), size, 0.43, FOLIAGE);
+            }
         }
         ResourceKind::Metal | ResourceKind::Oil => {
-            m.add_pyramid(Vec3::new(0.0, 0.0, 0.0), 0.42, 0.5, ORE);
-            m.add_pyramid(Vec3::new(0.2, 0.0, 0.12), 0.2, 0.3, STONE_DARK);
+            for (x, z, size, height, paint) in [
+                (-0.2, -0.1, 0.24, 0.3, STONE_DARK),
+                (0.12, 0.08, 0.3, 0.43, ORE),
+                (0.25, -0.18, 0.17, 0.24, STONE),
+            ] {
+                m.add_pyramid(Vec3::new(x, 0.0, z), size, height, paint);
+            }
         }
         ResourceKind::Food | ResourceKind::Wealth | ResourceKind::Knowledge => {
-            m.add_box(
-                Vec3::new(-0.35, 0.0, -0.26),
-                Vec3::new(0.35, 0.22, 0.26),
-                WHEAT,
-            );
-            m.add_pyramid(Vec3::new(0.0, 0.22, 0.0), 0.26, 0.28, ROOF_GOLD);
+            cube(&mut m, 0.34, 0.0, 0.1, 0.27, WOOD);
+            for (x, z) in [
+                (-0.2, -0.12),
+                (0.0, -0.12),
+                (0.2, -0.12),
+                (-0.2, 0.12),
+                (0.0, 0.12),
+                (0.2, 0.12),
+            ] {
+                m.add_box(
+                    Vec3::new(x - 0.07, 0.1, z - 0.07),
+                    Vec3::new(x + 0.07, 0.28, z + 0.07),
+                    WHEAT,
+                );
+                m.add_pyramid(Vec3::new(x, 0.28, z), 0.08, 0.12, ROOF_GOLD);
+            }
         }
     }
     m
@@ -238,6 +362,10 @@ mod tests {
     fn default_library_provides_meshes_for_every_entity_kind() {
         let lib = MeshLibrary::default();
         assert!(lib.get(MeshKey::Building(BuildingKind::City)).is_some());
+        assert!(
+            lib.get(MeshKey::Building(BuildingKind::Watchtower))
+                .is_some()
+        );
         assert!(lib.get(MeshKey::Unit(UnitKind::Cavalry)).is_some());
         assert!(lib.get(MeshKey::Unit(UnitKind::Scout)).is_some());
         assert!(lib.get(MeshKey::Resource(ResourceKind::Timber)).is_some());

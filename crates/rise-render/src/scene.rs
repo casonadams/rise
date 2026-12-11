@@ -1,3 +1,4 @@
+use rise_core::sim::CityStatus;
 use rise_core::{
     BuildingKind, EntityId, FIXED_SCALE, FactionId, ResourceKind, Terrain, UnitKind, Visibility,
     World,
@@ -93,6 +94,8 @@ pub struct DrawableBuilding {
     pub sy: f32,
     pub hp_ratio: f32,
     pub selected: bool,
+    pub city_status: Option<CityStatus>,
+    pub is_capital: bool,
 }
 
 pub struct DrawableUnit {
@@ -165,14 +168,20 @@ fn collect_buildings(
     let mut buildings: Vec<DrawableBuilding> = world
         .buildings
         .values()
-        .filter(|b| {
-            b.owner == viewer
-                || world.visibility_at(viewer, b.tile.0, b.tile.1) != Visibility::Unexplored
-        })
-        .map(|b| {
+        .filter_map(|b| {
+            let visibility = world.visibility_at(viewer, b.tile.0, b.tile.1);
+            let city_status = world.visible_city_status(viewer, b.id);
+            if b.owner != viewer && city_status.is_none() && visibility == Visibility::Unexplored {
+                return None;
+            }
+            let hp_ratio = if b.kind == BuildingKind::City && city_status.is_none() {
+                1.0
+            } else {
+                (b.hp as f32 / b.kind.spec().max_hp as f32).clamp(0.0, 1.0)
+            };
             let center = b.center();
             let (sx, sy) = cam.world_to_screen(center);
-            DrawableBuilding {
+            Some(DrawableBuilding {
                 id: b.id,
                 kind: b.kind,
                 owner: b.owner,
@@ -180,9 +189,11 @@ fn collect_buildings(
                 tile_y: center.y as f32 / scale,
                 sx,
                 sy,
-                hp_ratio: (b.hp as f32 / b.kind.spec().max_hp as f32).clamp(0.0, 1.0),
+                hp_ratio,
                 selected: selected.contains(&b.id),
-            }
+                city_status,
+                is_capital: world.is_capital(b.id),
+            })
         })
         .collect();
     buildings.sort_by(|a, b| a.sy.total_cmp(&b.sy));

@@ -1,17 +1,20 @@
 use nsh_core::prelude::*;
+use rise_core::sim::AllegianceStatus;
 use rise_core::{
-    Age, BuildingKind, ResearchProject, TICKS_PER_SECOND, TechLevels, TechTrack, UnitKind,
-    WonderKind,
+    Age, BuildingKind, ResearchOrder, ResearchProject, TICKS_PER_SECOND, TechLevels, TechTrack,
+    UnitKind, WonderKind,
 };
 use rise_render::SelectRect;
 
-use crate::game::{Action, Controller};
-use crate::match_state::{BuildChoice, HudState};
+use crate::game::{Action, Controller, TacticalAction};
+use crate::match_state::{
+    BuildChoice, CombatControls, CommandMode, HudState, QuickSelect, TowerResearch,
+};
 use crate::ui::style::{TEXT_MAIN, TEXT_MUTED, pressable, stat_pill};
 
-const HUD_PANEL: u32 = 0x24231e;
-const HUD_CONTROL: u32 = 0x39372d;
-const HUD_EDGE: u32 = 0x746348;
+const HUD_PANEL: u32 = 0x1b211f;
+const HUD_CONTROL: u32 = 0x2a332f;
+const HUD_EDGE: u32 = 0x57645b;
 const HUD_GOLD: u32 = 0xe7cc8f;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -23,25 +26,26 @@ enum Deck {
 
 pub(crate) fn screen(ctrl: Controller) -> impl IntoElement {
     let deck = signal(None);
+    let assigning = signal(false);
     view()
         .flex_1()
         .child(top_bar(ctrl))
-        .child(battlefield(ctrl, deck))
-        .child(bottom_bar(ctrl, deck))
+        .child(battlefield(ctrl, deck, assigning))
+        .child(bottom_bar(ctrl, deck, assigning))
 }
 
 fn hud_button(label: Text, active: bool, on_press: impl Fn() + 'static) -> impl IntoElement {
     let surface = view()
         .px_2()
         .py_1()
-        .rounded_xs()
+        .rounded_sm()
         .border_1()
         .border_color(rgb(if active { HUD_GOLD } else { HUD_EDGE }))
-        .bg(rgb(HUD_CONTROL));
+        .bg(rgb(if active { HUD_GOLD } else { HUD_CONTROL }));
     pressable(
         surface,
         label,
-        if active { HUD_GOLD } else { TEXT_MAIN },
+        if active { HUD_PANEL } else { TEXT_MAIN },
         on_press,
     )
 }
@@ -107,6 +111,22 @@ fn research_status(hud: &HudState, project: ResearchProject) -> Option<String> {
         })
 }
 
+fn allegiance_label(tower: TowerResearch) -> String {
+    match tower.allegiance {
+        AllegianceStatus::Available => format!(
+            "Research Allegiance ({} metal, {} wealth)",
+            tower.cost.metal, tower.cost.wealth
+        ),
+        AllegianceStatus::Researching(ticks) => {
+            format!("Allegiance research: {}s", ticks.div_ceil(TICKS_PER_SECOND))
+        }
+        AllegianceStatus::Complete => format!(
+            "Allegiance complete: {} HP attrition per pulse",
+            tower.damage
+        ),
+    }
+}
+
 fn resource_strip(ctrl: Controller) -> impl IntoElement {
     view()
         .flex_row()
@@ -154,13 +174,17 @@ fn tech_strip(ctrl: Controller) -> impl IntoElement {
                 })
             }),
             false,
-            move || ctrl.dispatch(Action::Research(track)),
+            move || ctrl.dispatch(Action::Research(ResearchOrder::Library(track))),
         ));
     }
     row
 }
 
-fn battlefield(ctrl: Controller, deck: Signal<Option<Deck>>) -> impl IntoElement {
+fn battlefield(
+    ctrl: Controller,
+    deck: Signal<Option<Deck>>,
+    assigning: Signal<bool>,
+) -> impl IntoElement {
     native("rise.viewport")
         .flex_1()
         .on_native_event(move |e: &NativeEvent| match &*e.name {
@@ -169,6 +193,7 @@ fn battlefield(ctrl: Controller, deck: Signal<Option<Deck>>) -> impl IntoElement
                 let y = e.data["y"].as_f64().unwrap_or(0.0) as f32;
                 let button = e.data["button"].as_u64().unwrap_or(0) as u8;
                 if button == 0 {
+                    assigning.set(false);
                     deck.set(None);
                 }
                 ctrl.dispatch(Action::Click { x, y, button });
@@ -180,10 +205,24 @@ fn battlefield(ctrl: Controller, deck: Signal<Option<Deck>>) -> impl IntoElement
             }
             "box_preview" => ctrl.dispatch(Action::BoxPreview(parse_rect(e))),
             "box_select" => {
+                assigning.set(false);
                 deck.set(None);
                 ctrl.dispatch(Action::BoxSelect(parse_rect(e)));
             }
-            "cancel" => ctrl.dispatch(Action::CancelMode),
+            "cancel" => {
+                deck.set(None);
+                assigning.set(false);
+                ctrl.dispatch(Action::Tactical(TacticalAction::Cancel));
+            }
+            "quick_select" => {
+                let Some(target) = e.data["target"].as_str().and_then(quick_target) else {
+                    return;
+                };
+                assigning.set(false);
+                quick_select(ctrl, deck, target);
+            }
+            "assign_group" | "recall_group" => group_key(ctrl, deck, assigning, e),
+            "start_attack" => arm_attack(ctrl, deck),
             "pan" => {
                 let dx = e.data["dx"].as_f64().unwrap_or(0.0) as f32;
                 let dy = e.data["dy"].as_f64().unwrap_or(0.0) as f32;
@@ -197,6 +236,35 @@ fn battlefield(ctrl: Controller, deck: Signal<Option<Deck>>) -> impl IntoElement
         })
 }
 
+fn quick_target(name: &str) -> Option<QuickSelect> {
+    match name {
+        "idle_citizen" => Some(QuickSelect::IdleCitizen),
+        "scout" => Some(QuickSelect::Scout),
+        "military" => Some(QuickSelect::Military),
+        "library" => Some(QuickSelect::Library),
+        "city" => Some(QuickSelect::City),
+        _ => None,
+    }
+}
+
+fn group_key(
+    ctrl: Controller,
+    deck: Signal<Option<Deck>>,
+    assigning: Signal<bool>,
+    e: &NativeEvent,
+) {
+    let Some(slot) = e.data["slot"].as_u64().filter(|&slot| slot < 10) else {
+        return;
+    };
+    assigning.set(false);
+    if &*e.name == "assign_group" {
+        ctrl.dispatch(Action::Tactical(TacticalAction::AssignGroup(slot as usize)));
+    } else {
+        deck.set(None);
+        ctrl.dispatch(Action::Tactical(TacticalAction::RecallGroup(slot as usize)));
+    }
+}
+
 fn parse_rect(e: &NativeEvent) -> SelectRect {
     SelectRect {
         x0: e.data["x0"].as_f64().unwrap_or(0.0) as f32,
@@ -206,10 +274,98 @@ fn parse_rect(e: &NativeEvent) -> SelectRect {
     }
 }
 
-fn bottom_bar(ctrl: Controller, deck: Signal<Option<Deck>>) -> impl IntoElement {
+fn quick_select(ctrl: Controller, deck: Signal<Option<Deck>>, target: QuickSelect) {
+    deck.set(None);
+    ctrl.dispatch(Action::QuickSelect(target));
+}
+
+fn quick_select_strip(ctrl: Controller, deck: Signal<Option<Deck>>) -> impl IntoElement {
+    let mut row = view().flex_row().flex_wrap().items_center().gap_1().child(
+        text("Find")
+            .px_1()
+            .text_xs()
+            .font_weight(FontWeight::BOLD)
+            .text_color(rgb(TEXT_MUTED)),
+    );
+    for (label, target) in [
+        ("City  C", QuickSelect::City),
+        ("Library  L", QuickSelect::Library),
+        ("Scout  '", QuickSelect::Scout),
+        ("Next Military  ,", QuickSelect::Military),
+    ] {
+        row = row.child(hud_button(text(label), false, move || {
+            quick_select(ctrl, deck, target);
+        }));
+    }
+    row.child(hud_button(
+        text(move || {
+            ctrl.hud
+                .with(|h| format!("Idle Citizens  .  {}", h.idle_citizens))
+        }),
+        false,
+        move || quick_select(ctrl, deck, QuickSelect::IdleCitizen),
+    ))
+}
+
+fn group_controls(
+    ctrl: Controller,
+    deck: Signal<Option<Deck>>,
+    assigning: Signal<bool>,
+) -> impl IntoElement {
+    let groups = computed(move || ctrl.hud.with(|h| h.group_sizes));
+    let can_assign = computed(move || {
+        ctrl.hud
+            .with(|h| h.selected_count != 0 && h.selected_building.is_none())
+    });
+    dynamic(move || {
+        let assigning_group = can_assign.get() && assigning.get();
+        let mut row = view().flex_row().flex_wrap().items_center().gap_1();
+        if can_assign.get() {
+            let label = if assigning_group {
+                "Cancel Set Group"
+            } else {
+                "Set Group"
+            };
+            row = row.child(hud_button(text(label), assigning_group, move || {
+                assigning.set(!assigning_group);
+            }));
+        }
+        for (slot, count) in groups.get().into_iter().enumerate() {
+            if assigning_group || count != 0 {
+                let label = if assigning_group {
+                    format!("Set {slot}")
+                } else {
+                    format!("Group {slot} ({count})")
+                };
+                row = row.child(hud_button(text(label), false, move || {
+                    if assigning_group {
+                        assigning.set(false);
+                        ctrl.dispatch(Action::Tactical(TacticalAction::AssignGroup(slot)));
+                    } else {
+                        deck.set(None);
+                        ctrl.dispatch(Action::Tactical(TacticalAction::RecallGroup(slot)));
+                    }
+                }));
+            }
+        }
+        row
+    })
+}
+
+fn arm_attack(ctrl: Controller, deck: Signal<Option<Deck>>) {
+    deck.set(None);
+    ctrl.dispatch(Action::Tactical(TacticalAction::StartAttack));
+}
+
+fn bottom_bar(
+    ctrl: Controller,
+    deck: Signal<Option<Deck>>,
+    assigning: Signal<bool>,
+) -> impl IntoElement {
+    let playing = computed(move || ctrl.hud.with(|h| h.winner.is_none()));
     let timeline = computed(move || {
         ctrl.hud
-            .with(|h| (h.cities, h.tick / u64::from(TICKS_PER_SECOND)))
+            .with(|h| (h.cities, h.tick / u64::from(TICKS_PER_SECOND), h.attrition))
     });
     view()
         .gap_1()
@@ -233,21 +389,64 @@ fn bottom_bar(ctrl: Controller, deck: Signal<Option<Deck>>) -> impl IntoElement 
                 )
                 .child(
                     text(move || {
-                        let ((cities, limit), seconds) = timeline.get();
-                        format!(
-                            "Cities {cities}/{limit}  |  {:02}:{:02}",
-                            seconds / 60,
-                            seconds % 60
-                        )
+                        let (cities, seconds, attrition) = timeline.get();
+                        timeline_label(cities, seconds, attrition)
                     })
                     .text_xs()
                     .text_color(rgb(TEXT_MUTED)),
                 ),
         )
+        .child(capital_alerts(ctrl))
         .child(when(
-            move || ctrl.hud.with(|h| h.winner.is_none()),
+            move || playing.get(),
+            move || {
+                view()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(quick_select_strip(ctrl, deck))
+                    .child(group_controls(ctrl, deck, assigning))
+            },
+        ))
+        .child(when(
+            move || playing.get(),
             move || command_buttons(ctrl, deck),
         ))
+}
+
+fn timeline_label(
+    (cities, limit): (usize, usize),
+    seconds: u64,
+    attrition: crate::match_state::AttritionCounts,
+) -> String {
+    use std::fmt::Write;
+    let mut label = format!(
+        "Cities {cities}/{limit}  |  {:02}:{:02}",
+        seconds / 60,
+        seconds % 60
+    );
+    if attrition.exposed > 0 || attrition.supplied > 0 {
+        let _ = write!(
+            label,
+            "  |  Attrition: {} exposed / {} supplied",
+            attrition.exposed, attrition.supplied
+        );
+    }
+    label
+}
+
+fn capital_alerts(ctrl: Controller) -> impl IntoElement {
+    when(
+        move || {
+            ctrl.hud
+                .with(|h| h.winner.is_none() && !h.capital_notices.is_empty())
+        },
+        move || {
+            text(move || ctrl.hud.with(|h| h.capital_notices.join("  |  ")))
+                .text_sm()
+                .text_color(rgb(HUD_GOLD))
+        },
+    )
 }
 
 fn field_status(h: &HudState) -> String {
@@ -257,8 +456,19 @@ fn field_status(h: &HudState) -> String {
             if h.player_won { "Victory" } else { "Defeat" }
         );
     }
-    if let Some(choice) = h.build_mode {
-        return placement_label(choice, h);
+    if h.combat == CombatControls::Targeting {
+        return "Attack: click an enemy to focus fire, or ground to attack-move. Esc cancels."
+            .into();
+    }
+    match h.command_mode {
+        CommandMode::Garrison => {
+            return "Garrison: click a friendly City Center with space. Esc cancels.".into();
+        }
+        CommandMode::Place(choice) => return placement_label(choice, h),
+        CommandMode::Select | CommandMode::Attack => {}
+    }
+    if let Some(notice) = &h.city_notice {
+        return notice.clone();
     }
     if h.hovered_rare.is_some() {
         return rare_status(h);
@@ -314,8 +524,10 @@ fn placement_label(choice: BuildChoice, hud: &HudState) -> String {
         "City limit reached: research Civic".into()
     } else if kind == BuildingKind::Market && hud.tech.commerce == 0 {
         "Market requires Commerce 1".into()
+    } else if kind.requires_builder() && !hud.can_build {
+        format!("Select a Citizen before placing {label}")
     } else if kind.requires_builder() {
-        format!("Placing {label}: select a Citizen first; green sites are valid")
+        format!("Placing {label}: green sites are valid; Esc to cancel")
     } else {
         format!("Placing: {label} (click in borders, Esc to cancel)")
     }
@@ -330,18 +542,9 @@ fn train_button(ctrl: Controller, kind: UnitKind) -> impl IntoElement {
 }
 
 fn command_buttons(ctrl: Controller, deck: Signal<Option<Deck>>) -> impl IntoElement {
-    let library_selected = computed(move || {
-        ctrl.hud
-            .with(|h| h.selected_building == Some(BuildingKind::Library))
-    });
+    let context = computed(move || ctrl.hud.with(contextual_deck));
     dynamic(move || {
-        let active = deck.get().unwrap_or_else(|| {
-            if library_selected.get() {
-                Deck::Research
-            } else {
-                Deck::Orders
-            }
-        });
+        let active = deck.get().unwrap_or_else(|| context.get());
         let mut tabs = view().flex_row().items_center().gap_1();
         for (mode, label) in [
             (Deck::Orders, "Orders"),
@@ -350,11 +553,11 @@ fn command_buttons(ctrl: Controller, deck: Signal<Option<Deck>>) -> impl IntoEle
         ] {
             tabs = tabs.child(hud_button(text(label), active == mode, move || {
                 deck.set(Some(mode));
-                ctrl.dispatch(Action::CancelMode);
+                ctrl.dispatch(Action::Tactical(TacticalAction::Cancel));
             }));
         }
         let actions = match active {
-            Deck::Orders => orders(ctrl).into_element(),
+            Deck::Orders => orders(ctrl, deck).into_element(),
             Deck::Build => build_row(ctrl).into_element(),
             Deck::Research => view()
                 .flex_row()
@@ -379,6 +582,16 @@ fn command_buttons(ctrl: Controller, deck: Signal<Option<Deck>>) -> impl IntoEle
     })
 }
 
+fn contextual_deck(hud: &HudState) -> Deck {
+    if hud.can_build {
+        Deck::Build
+    } else if hud.selected_building == Some(BuildingKind::Library) {
+        Deck::Research
+    } else {
+        Deck::Orders
+    }
+}
+
 fn build_row(ctrl: Controller) -> impl IntoElement {
     let mut row = view().flex_row().flex_wrap().items_center().gap_1();
     for kind in [
@@ -386,6 +599,7 @@ fn build_row(ctrl: Controller) -> impl IntoElement {
         BuildingKind::Woodcutter,
         BuildingKind::Mine,
         BuildingKind::Barracks,
+        BuildingKind::Watchtower,
         BuildingKind::Library,
         BuildingKind::City,
         BuildingKind::Market,
@@ -394,15 +608,46 @@ fn build_row(ctrl: Controller) -> impl IntoElement {
             ctrl.dispatch(Action::StartBuild(BuildChoice::Building(kind)))
         }));
     }
-    row.child(hud_button(text("Pyramids"), false, move || {
+    row = row.child(hud_button(text("Pyramids"), false, move || {
         ctrl.dispatch(Action::StartBuild(BuildChoice::Wonder(
             WonderKind::Pyramids,
         )))
-    }))
+    }));
+    row.child(when(
+        move || ctrl.hud.with(|h| h.can_build),
+        move || {
+            dynamic(move || {
+                hud_button(
+                    text("Garrison"),
+                    ctrl.hud.with(|h| h.command_mode == CommandMode::Garrison),
+                    move || ctrl.dispatch(Action::Tactical(TacticalAction::StartGarrison)),
+                )
+            })
+        },
+    ))
 }
 
-fn orders(ctrl: Controller) -> impl IntoElement {
-    let mut row = view().flex_row().flex_wrap().items_center().gap_1();
+fn orders(ctrl: Controller, deck: Signal<Option<Deck>>) -> impl IntoElement {
+    let combat = computed(move || ctrl.hud.with(|h| h.combat));
+    let mut row = view()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap_1()
+        .child(when(
+            move || combat.get() != CombatControls::Unavailable,
+            move || {
+                dynamic(move || {
+                    hud_button(
+                        text("Attack"),
+                        combat.get() == CombatControls::Targeting,
+                        move || arm_attack(ctrl, deck),
+                    )
+                })
+            },
+        ));
+    row = row.child(garrison_controls(ctrl));
+    row = row.child(tower_research_controls(ctrl));
     for kind in [
         UnitKind::Citizen,
         UnitKind::Scout,
@@ -429,7 +674,80 @@ fn orders(ctrl: Controller) -> impl IntoElement {
     )
 }
 
+fn tower_research_controls(ctrl: Controller) -> impl IntoElement {
+    when(
+        move || ctrl.hud.with(|h| h.tower_research.is_some()),
+        move || {
+            dynamic(move || {
+                let Some(research) = ctrl.hud.with(|h| h.tower_research) else {
+                    return text("").into_element();
+                };
+                let label = text(allegiance_label(research));
+                match research.allegiance {
+                    AllegianceStatus::Available => hud_button(label, false, move || {
+                        ctrl.dispatch(Action::Research(ResearchOrder::Allegiance {
+                            tower: research.tower,
+                        }))
+                    })
+                    .into_element(),
+                    AllegianceStatus::Researching(_) | AllegianceStatus::Complete => {
+                        label.text_xs().text_color(rgb(TEXT_MUTED)).into_element()
+                    }
+                }
+            })
+        },
+    )
+}
+
+fn garrison_controls(ctrl: Controller) -> impl IntoElement {
+    when(
+        move || ctrl.hud.with(|h| h.garrison.is_some()),
+        move || {
+            view()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .child(
+                    text(move || {
+                        ctrl.hud.with(|h| {
+                            h.garrison.map_or_else(String::new, |s| {
+                                format!("Garrison {}/{}", s.occupied, s.capacity)
+                            })
+                        })
+                    })
+                    .text_xs()
+                    .text_color(rgb(TEXT_MUTED)),
+                )
+                .child(when(
+                    move || {
+                        ctrl.hud
+                            .with(|h| h.garrison.is_some_and(|s| s.occupied > 0))
+                    },
+                    move || {
+                        hud_button(text("Ungarrison"), false, move || {
+                            ctrl.dispatch(Action::Tactical(TacticalAction::Ungarrison))
+                        })
+                    },
+                ))
+        },
+    )
+}
+
 fn order_hint(h: &HudState) -> String {
+    if let Some(attack) = h.selected_building.and_then(BuildingKind::attack_spec) {
+        let hint = if h
+            .tower_research
+            .is_some_and(|research| research.damage == 0)
+        {
+            " Allegiance unlocks border attrition."
+        } else {
+            ""
+        };
+        return format!(
+            "Fires on enemy troops within {} tiles.{hint}",
+            attack.range / rise_core::FIXED_SCALE
+        );
+    }
     if h.hovered_rare.is_none()
         && (!h.connected_rares.is_empty() || h.selected_building == Some(BuildingKind::Market))
     {
@@ -441,11 +759,14 @@ fn order_hint(h: &HudState) -> String {
         }
         Some(BuildingKind::Library) => "Civic unlocks another city and extends your borders.",
         Some(BuildingKind::Farm | BuildingKind::Woodcutter) => "Click again to select a worker.",
-        Some(BuildingKind::Mine | BuildingKind::Wonder | BuildingKind::Market) => {
-            "Choose Build to expand your town."
-        }
+        Some(
+            BuildingKind::Mine
+            | BuildingKind::Wonder
+            | BuildingKind::Market
+            | BuildingKind::Watchtower,
+        ) => "Select a Citizen to construct buildings.",
         None if h.selected_count == 0 => "Drag to select units. WASD to pan; wheel to zoom.",
-        None => "Right-click to move, work or attack. Use Build to place a structure.",
+        None => "Right-click to move, work or attack.",
     }
     .into()
 }

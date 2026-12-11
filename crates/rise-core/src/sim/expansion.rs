@@ -10,6 +10,7 @@ const CITY_SPACING: i32 = 6 * FIXED_SCALE;
 const CITY_ECONOMIC_RADIUS: i32 = 6 * FIXED_SCALE;
 const CITY_BUILD_TICKS: u32 = 40 * TICKS_PER_SECOND;
 const MARKET_BUILD_TICKS: u32 = 28 * TICKS_PER_SECOND;
+const WATCHTOWER_BUILD_TICKS: u32 = 14 * TICKS_PER_SECOND;
 const BUILD_REACH_SQ: i64 = (2 * FIXED_SCALE as i64).pow(2);
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,9 +37,9 @@ impl ConstructionSite {
 
 impl World {
     pub(super) fn cities(&self, owner: FactionId) -> impl Iterator<Item = &Building> {
-        self.buildings
-            .values()
-            .filter(move |b| b.owner == owner && b.kind == BuildingKind::City)
+        self.buildings.values().filter(move |b| {
+            b.owner == owner && b.kind == BuildingKind::City && self.city_usable(b.id)
+        })
     }
 
     pub fn city_limit(&self, owner: FactionId) -> usize {
@@ -154,6 +155,7 @@ impl World {
                 price.timber += 30 * count;
                 MARKET_BUILD_TICKS
             }
+            BuildingKind::Watchtower => WATCHTOWER_BUILD_TICKS,
             BuildingKind::Farm
             | BuildingKind::Woodcutter
             | BuildingKind::Mine
@@ -227,6 +229,10 @@ impl World {
                 worker => {
                     faction.resources.food += site.price.food;
                     faction.resources.timber += site.price.timber;
+                    faction.resources.metal += site.price.metal;
+                    faction.resources.wealth += site.price.wealth;
+                    faction.resources.knowledge += site.price.knowledge;
+                    faction.resources.oil += site.price.oil;
                     if let Some(worker) = worker {
                         worker.order = Order::Idle;
                     }
@@ -279,7 +285,7 @@ mod tests {
         };
         world.step(&[
             (owner, order.clone()),
-            (owner, Command::Research(TechTrack::Civic)),
+            (owner, Command::research(TechTrack::Civic)),
         ]);
         assert_eq!(world.construction_sites(owner).count(), 0);
         elapse(&mut world, 266);
@@ -326,7 +332,7 @@ mod tests {
         };
         world.step(&[
             (owner, order.clone()),
-            (owner, Command::Research(TechTrack::Commerce)),
+            (owner, Command::research(TechTrack::Commerce)),
         ]);
         assert_eq!(world.construction_sites(owner).count(), 0);
         elapse(&mut world, 266);
