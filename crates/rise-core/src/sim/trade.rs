@@ -1,4 +1,4 @@
-use super::{ECONOMY_INTERVAL, Unit, World, credit_rate};
+use super::{ECONOMY_INTERVAL, Unit, World, credit_income, rate_amount};
 use crate::types::{
     BuildingKind, EntityId, FactionId, Order, ResourceKind, TradeLeg, TradeRoute, UnitKind,
 };
@@ -101,10 +101,11 @@ impl World {
         };
         if let Some(faction) = self.factions.get_mut(&owner) {
             if rate > 0 {
-                credit_rate(
-                    &mut faction.resources,
+                credit_income(
+                    faction,
+                    &mut self.income,
                     ResourceKind::Wealth,
-                    rate,
+                    rate_amount(rate, self.tick),
                     self.tick,
                 );
             }
@@ -121,10 +122,39 @@ mod tests {
     use crate::{Command, TICKS_PER_SECOND};
 
     #[test]
+    fn arrival_grants_bypass_recurring_income_accounting() {
+        let mut world = World::new_skirmish(7, &["Rome"]);
+        let owner = FactionId(0);
+        let city = world
+            .buildings
+            .values()
+            .find(|b| b.kind == BuildingKind::City)
+            .unwrap()
+            .id;
+        let mut route = TradeRoute {
+            origin: city,
+            destination: city,
+            leg: TradeLeg::FirstOutbound,
+        };
+        let wealth = world.factions[&owner].resources.wealth;
+        world.settle_trade_income(owner, route, true);
+        assert_eq!(world.factions[&owner].resources.wealth - wealth, 10);
+        assert_eq!(
+            world.commerce_income(owner)[ResourceKind::Wealth as usize].earned,
+            0
+        );
+        route.leg = TradeLeg::Outbound;
+        world.tick = crate::Tick(30 * ECONOMY_INTERVAL);
+        world.settle_trade_income(owner, route, false);
+        assert!(world.commerce_income(owner)[ResourceKind::Wealth as usize].earned > 0);
+    }
+
+    #[test]
     fn domestic_route_requires_two_cities_and_keeps_earning_after_setup() {
         let mut world = World::new_skirmish(7, &["Rome"]);
         let owner = FactionId(0);
-        world.factions.get_mut(&owner).unwrap().tech.commerce = 1;
+        // Keep this route-yield test below the commerce ceiling.
+        world.factions.get_mut(&owner).unwrap().tech.commerce = 7;
         let market = world.spawn_building(owner, BuildingKind::Market, (8, 11));
         let train = Command::Train {
             building: market,

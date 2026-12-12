@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use rise_core::sim::{AllegianceStatus, AttritionState, CityStatus, GarrisonStatus};
+use rise_core::sim::{AllegianceStatus, AttritionState, CityStatus, GarrisonStatus, IncomeReading};
 use rise_core::{
     Age, BuildingKind, Command, EntityId, FIXED_SCALE, FactionId, MerchantDeployment, Nation,
     Order, RareKind, RareSite, ResearchProject, Resources, ShelterOrder, TICKS_PER_SECOND,
@@ -83,6 +83,7 @@ pub(crate) struct TowerResearch {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct HudState {
     pub(crate) resources: Resources,
+    pub(crate) income: [IncomeReading; 6],
     pub(crate) age: Age,
     pub(crate) tech: TechLevels,
     pub(crate) research: Vec<(ResearchProject, Option<u32>)>,
@@ -116,6 +117,7 @@ impl Default for HudState {
     fn default() -> Self {
         Self {
             resources: Resources::starting(),
+            income: [IncomeReading::default(); 6],
             age: Age::Ancient,
             tech: TechLevels::default(),
             research: Vec::new(),
@@ -181,6 +183,7 @@ impl MatchState {
         let connected_rares = self.connected_rare_kinds();
         HudState {
             resources: f.resources,
+            income: self.world.commerce_income(self.local_faction),
             age: f.age,
             tech: f.tech,
             research: self.world.research_jobs(self.local_faction).collect(),

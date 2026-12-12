@@ -1,4 +1,4 @@
-use super::{ECONOMY_INTERVAL, ResearchProject, Unit, World, credit_rate};
+use super::{ECONOMY_INTERVAL, ResearchProject, Unit, World, credit_income, rate_amount};
 use crate::rare::{RareKind, RareSite};
 use crate::types::{
     Age, EntityId, FactionId, MerchantDeployment, Order, ResourceKind, TICKS_PER_SECOND, UnitKind,
@@ -165,7 +165,13 @@ impl World {
                     | ResourceKind::Oil => true,
                 };
                 if unlocked {
-                    credit_rate(&mut faction.resources, resource, 10, self.tick);
+                    credit_income(
+                        faction,
+                        &mut self.income,
+                        resource,
+                        rate_amount(10, self.tick),
+                        self.tick,
+                    );
                 }
             }
         }

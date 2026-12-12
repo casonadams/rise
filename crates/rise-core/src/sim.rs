@@ -1,4 +1,5 @@
 mod capture;
+mod commerce;
 mod defense;
 mod expansion;
 mod garrison;
@@ -28,6 +29,8 @@ use crate::wonder::{WONDER_VICTORY_POINTS, WonderKind};
 
 pub(crate) use self::capture::in_capture_range;
 pub use self::capture::{CapitalSiege, CityStatus};
+pub use self::commerce::IncomeReading;
+use self::commerce::{IncomeLedger, credit_income};
 #[cfg(test)]
 use self::defense::ATTRITION_INTERVAL;
 pub use self::defense::{AttritionField, AttritionState};
@@ -111,6 +114,8 @@ pub struct World {
     capitals: BTreeMap<FactionId, EntityId>,
     sieges: BTreeMap<EntityId, CapitalSiege>,
     garrisons: BTreeMap<EntityId, BTreeMap<EntityId, Unit>>,
+    #[serde(default)]
+    income: BTreeMap<FactionId, [IncomeLedger; 6]>,
 }
 
 impl World {
@@ -148,6 +153,7 @@ impl World {
             capitals: BTreeMap::new(),
             sieges: BTreeMap::new(),
             garrisons: BTreeMap::new(),
+            income: BTreeMap::new(),
         };
 
         let starts = starting_positions(DEFAULT_MAP_SIZE, entrants.len());
@@ -637,21 +643,28 @@ impl World {
                 continue;
             };
             if building.kind == BuildingKind::City {
-                credit_opening_income(faction, ResourceKind::Food, self.tick);
-                credit_opening_income(faction, ResourceKind::Timber, self.tick);
+                credit_opening_income(faction, &mut self.income, ResourceKind::Food, self.tick);
+                credit_opening_income(faction, &mut self.income, ResourceKind::Timber, self.tick);
             }
             if building.kind == BuildingKind::Market {
-                credit_rate(
-                    &mut faction.resources,
+                credit_income(
+                    faction,
+                    &mut self.income,
                     ResourceKind::Wealth,
-                    trade::MARKET_WEALTH_RATE,
+                    rate_amount(trade::MARKET_WEALTH_RATE, self.tick),
                     self.tick,
                 );
             }
             if let Some((kind, amount)) = building.kind.spec().passive_yield {
                 let tech_scaled = (amount * faction.tech.economy_percent()) / 100;
                 let nation_scaled = (tech_scaled * faction.nation.resource_yield_pct(kind)) / 100;
-                faction.resources.add_kind(kind, nation_scaled.max(1));
+                credit_income(
+                    faction,
+                    &mut self.income,
+                    kind,
+                    nation_scaled.max(1),
+                    self.tick,
+                );
             }
         }
     }
@@ -757,7 +770,7 @@ impl World {
         } else if self.tick.0.is_multiple_of(ECONOMY_INTERVAL)
             && let Some(faction) = self.factions.get_mut(&worker.owner)
         {
-            credit_opening_income(faction, resource, self.tick);
+            credit_opening_income(faction, &mut self.income, resource, self.tick);
         }
     }
 
@@ -804,12 +817,12 @@ impl World {
             return;
         }
         if cooldown == 0 {
-            let taken = node.remaining.min(GATHER_AMOUNT);
+            let requested = node.remaining.min(GATHER_AMOUNT);
+            let taken = self.factions.get_mut(&unit.owner).map_or(0, |faction| {
+                credit_income(faction, &mut self.income, node.kind, requested, self.tick)
+            });
             if let Some(n) = self.nodes.get_mut(&node_id) {
                 n.remaining -= taken;
-            }
-            if let Some(faction) = self.factions.get_mut(&unit.owner) {
-                faction.resources.add_kind(node.kind, taken);
             }
             if let Some(u) = self.units.get_mut(&id) {
                 u.cooldown = unit.kind.spec().cooldown_ticks;
@@ -1097,17 +1110,20 @@ fn nearest_border_owner(
         .and_then(|(owner, _)| owner)
 }
 
-fn credit_opening_income(faction: &mut Faction, kind: ResourceKind, tick: Tick) {
+fn credit_opening_income(
+    faction: &mut Faction,
+    ledgers: &mut BTreeMap<FactionId, [IncomeLedger; 6]>,
+    kind: ResourceKind,
+    tick: Tick,
+) {
     let rate = OPENING_INCOME_RATE * faction.tech.economy_percent() / 100;
     let rate = rate * faction.nation.resource_yield_pct(kind) / 100;
-    credit_rate(&mut faction.resources, kind, rate, tick);
+    credit_income(faction, ledgers, kind, rate_amount(rate, tick), tick);
 }
 
-fn credit_rate(resources: &mut Resources, kind: ResourceKind, rate: i32, tick: Tick) {
+fn rate_amount(rate: i32, tick: Tick) -> i32 {
     let second = ((tick.0 / ECONOMY_INTERVAL - 1) % OPENING_INCOME_PERIOD as u64) as i32;
-    let amount =
-        rate * (second + 1) / OPENING_INCOME_PERIOD - rate * second / OPENING_INCOME_PERIOD;
-    resources.add_kind(kind, amount);
+    rate * (second + 1) / OPENING_INCOME_PERIOD - rate * second / OPENING_INCOME_PERIOD
 }
 
 fn starting_positions(map_size: i32, count: usize) -> Vec<(i32, i32)> {
@@ -1131,6 +1147,74 @@ fn starting_positions(map_size: i32, count: usize) -> Vec<(i32, i32)> {
 mod tests {
     use super::*;
     use crate::tech::TechTrack;
+
+    #[test]
+    fn capped_gather_debits_only_paid_resources() {
+        let mut world = World::new_skirmish(7, &["Rome"]);
+        let owner = FactionId(0);
+        let worker = world
+            .units
+            .values()
+            .find(|u| u.kind == UnitKind::Citizen)
+            .unwrap()
+            .id;
+        let node = world
+            .nodes
+            .values()
+            .find(|n| n.kind == ResourceKind::Timber)
+            .unwrap()
+            .id;
+        world.units.get_mut(&worker).unwrap().pos = world.nodes[&node].pos;
+        let unit = world.units[&worker].clone();
+        let before = world.nodes[&node].remaining;
+        let bank = world.factions[&owner].resources.timber;
+        world.step_gather(worker, &unit, node, 0);
+        world.step_gather(worker, &unit, node, 0);
+        assert_eq!(before - world.nodes[&node].remaining, GATHER_AMOUNT);
+        assert_eq!(
+            world.factions[&owner].resources.timber - bank,
+            GATHER_AMOUNT
+        );
+        assert!(world.commerce_income(owner)[ResourceKind::Timber as usize].capped);
+    }
+
+    #[test]
+    fn upgrade_retains_income_and_knowledge_is_uncapped() {
+        let mut world = World::new_skirmish(7, &["Rome"]);
+        let owner = FactionId(0);
+        let faction = world.factions.get_mut(&owner).unwrap();
+        faction.resources.wealth += 30;
+        credit_income(faction, &mut world.income, ResourceKind::Food, 8, Tick(0));
+        credit_income(
+            faction,
+            &mut world.income,
+            ResourceKind::Knowledge,
+            200,
+            Tick(0),
+        );
+        world.factions.get_mut(&owner).unwrap().tech.commerce = 1;
+        let readings = world.commerce_income(owner);
+        assert_eq!(readings[0].earned, 8);
+        assert_eq!(readings[0].limit, Some(100));
+        assert_eq!(readings[ResourceKind::Wealth as usize].earned, 0);
+        assert_eq!(readings[ResourceKind::Knowledge as usize].earned, 200);
+        assert_eq!(readings[ResourceKind::Knowledge as usize].limit, None);
+    }
+
+    #[test]
+    fn income_accounting_is_deterministic_in_lockstep() {
+        let mut a = World::new_skirmish(42, &["Rome", "Egypt"]);
+        let mut b = a.clone();
+        for _ in 0..35 * TICKS_PER_SECOND {
+            a.step(&[]);
+            b.step(&[]);
+        }
+        assert_eq!(
+            a.commerce_income(FactionId(0)),
+            b.commerce_income(FactionId(0))
+        );
+        assert_eq!(a.checksum(), b.checksum());
+    }
 
     #[test]
     fn small_town_starts_with_a_scout_and_staffed_economy() {

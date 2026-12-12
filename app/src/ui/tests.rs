@@ -5,9 +5,10 @@ use nsh_core::{
     ApproxTextEngine, Core, EventKind, EventPayload, MountBatch, MountItem, NodeId, Points, Size,
     element::Root, prelude::*,
 };
-use rise_core::sim::AllegianceStatus;
+use rise_core::sim::{AllegianceStatus, IncomeReading};
 use rise_core::{
-    BuildingKind, EntityId, FactionId, ResearchOrder, Resources, TICKS_PER_SECOND, TechTrack,
+    BuildingKind, EntityId, FactionId, ResearchOrder, ResourceKind, Resources, TICKS_PER_SECOND,
+    TechTrack,
 };
 use rise_net::{PlayerId, RoomCode, SeatInfo, SeatKind};
 
@@ -21,6 +22,7 @@ enum Fixture {
     GuestLobby,
     SelectedLibrary,
     SelectedCitizen,
+    Income,
     SelectedWatchtower(AllegianceStatus),
 }
 
@@ -60,6 +62,10 @@ fn TestHarness() -> impl IntoElement {
 fn configure_fixture(ctrl: Controller, fixture: Fixture) {
     match fixture {
         Fixture::Home => {}
+        Fixture::Income => {
+            ctrl.hud.set(commerce_fixture());
+            ctrl.screen.set(Screen::Playing);
+        }
         Fixture::SelectedLibrary | Fixture::SelectedCitizen => {
             let citizen = matches!(fixture, Fixture::SelectedCitizen);
             ctrl.hud.set(HudState {
@@ -102,6 +108,22 @@ fn configure_fixture(ctrl: Controller, fixture: Fixture) {
             ctrl.screen.set(Screen::Lobby);
         }
     }
+}
+
+fn commerce_fixture() -> HudState {
+    let mut hud = HudState::default();
+    for (kind, earned, limit, capped) in [
+        (ResourceKind::Food, 70, Some(70), true),
+        (ResourceKind::Timber, 12, Some(70), false),
+        (ResourceKind::Knowledge, 85, None, false),
+    ] {
+        hud.income[kind as usize] = IncomeReading {
+            earned,
+            limit,
+            capped,
+        };
+    }
+    hud
 }
 
 fn mount_test_ui(fixture: Fixture) -> (Core<ApproxTextEngine>, MountBatch) {
@@ -163,6 +185,15 @@ fn press_in_fixture(fixture: Fixture, label: &str) -> Action {
     let (mut core, batch) = mount_test_ui(fixture);
     assert!(press(&mut core, &batch, label), "{label}");
     actions().try_recv().expect("button dispatch")
+}
+
+#[test]
+fn resource_strip_distinguishes_capped_and_uncapped_income() {
+    let (_, batch) = mount_test_ui(Fixture::Income);
+    assert!(text_node(&batch, "Income / 30s game time").is_some());
+    assert!(text_node(&batch, "+70/70 CAPPED").is_some());
+    assert!(text_node(&batch, "+12/70").is_some());
+    assert!(text_node(&batch, "+85 uncapped").is_some());
 }
 
 #[test]

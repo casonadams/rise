@@ -62,17 +62,22 @@ fn assign_idle_citizens(world: &World, faction: FactionId, commands: &mut Vec<Co
 }
 
 fn opening_purchase(world: &World, faction: FactionId, state: &Faction) -> Option<Command> {
-    if let Some(cmd) = next_opening_research(world, state) {
-        return Some(cmd);
-    }
-
     if world.city_count(faction) < 2
         && world.city_limit(faction) > world.city_count(faction)
         && !world
             .construction_sites(faction)
             .any(|(kind, _, _)| kind == BuildingKind::City)
-        && let Some(cmd) = found_city(world, faction)
+        && let Some((builder, tile)) = city_expansion_site(world, faction)
     {
+        return world
+            .can_start_construction(faction, builder, BuildingKind::City, tile)
+            .then_some(Command::Construct {
+                builder,
+                kind: BuildingKind::City,
+                tile,
+            });
+    }
+    if let Some(cmd) = next_opening_research(world, state) {
         return Some(cmd);
     }
 
@@ -88,7 +93,8 @@ fn opening_purchase(world: &World, faction: FactionId, state: &Faction) -> Optio
             .flat_map(|b| &b.queue)
             .filter(|order| order.kind == UnitKind::Citizen)
             .count();
-    if citizens < 9
+    let citizen_target = if state.age == Age::Ancient { 6 } else { 9 };
+    if citizens < citizen_target
         && state.resources.can_afford(UnitKind::Citizen.spec().cost)
         && let Some(city) = world
             .buildings
@@ -136,7 +142,7 @@ fn next_opening_research(world: &World, state: &Faction) -> Option<Command> {
     })
 }
 
-fn found_city(world: &World, faction: FactionId) -> Option<Command> {
+fn city_expansion_site(world: &World, faction: FactionId) -> Option<(crate::EntityId, (i32, i32))> {
     let home = home_center(world, faction)?;
     let center = Vec2::from_tile(world.map.width / 2, world.map.height / 2);
     let builder = world
@@ -145,15 +151,11 @@ fn found_city(world: &World, faction: FactionId) -> Option<Command> {
         .filter(|u| {
             u.owner == faction && u.kind == UnitKind::Citizen && u.order != Order::Construct
         })
-        .min_by_key(|u| u.pos.distance_sq(home))?;
+        .min_by_key(|u| (matches!(u.order, Order::Work(_)), u.pos.distance_sq(home)))?;
     let tile = closest_site(world, center, |tile| {
-        world.can_start_construction(faction, builder.id, BuildingKind::City, tile)
+        world.can_place_building(faction, BuildingKind::City, tile)
     })?;
-    Some(Command::Construct {
-        builder: builder.id,
-        kind: BuildingKind::City,
-        tile,
-    })
+    Some((builder.id, tile))
 }
 
 fn maybe_build_barracks(world: &World, faction: FactionId, state: &Faction) -> Option<Command> {
@@ -257,7 +259,8 @@ mod tests {
             }
             assert!(
                 trained_citizen && built_army && expanded && classical,
-                "seed {seed}, seat {seat}: citizen={trained_citizen}, army={built_army}, city={expanded}, classical={classical}"
+                "seed {seed}, seat {seat}: citizen={trained_citizen}, army={built_army}, city={expanded}, classical={classical}, bank={:?}",
+                world.factions[&faction].resources,
             );
             assert!(
                 world.factions[&faction].tech.civic > 0

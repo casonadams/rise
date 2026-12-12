@@ -133,6 +133,36 @@ mod tests {
     }
 
     #[test]
+    fn commerce_income_survives_resync_and_continues_in_lockstep() {
+        let owner = FactionId(0);
+        let mut host = World::new_skirmish(7, &["Rome"]);
+        for _ in 0..25 * TICKS_PER_SECOND {
+            host.step(&[]);
+        }
+        let before = host.commerce_income(owner);
+        assert!(before[rise_core::ResourceKind::Food as usize].earned > 0);
+        let bytes = encode(&ToGuest::Resync(Box::new(host.clone()))).unwrap();
+        let ToGuest::Resync(mut guest) = decode(&bytes).unwrap() else {
+            unreachable!("expected resync frame");
+        };
+        assert_eq!(guest.commerce_income(owner), before);
+        let commands = [(owner, Command::research(TechTrack::Commerce))];
+        host.step(&commands);
+        guest.step(&commands);
+        for _ in 0..35 * TICKS_PER_SECOND {
+            host.step(&[]);
+            guest.step(&[]);
+        }
+        let after = guest.commerce_income(owner);
+        assert_eq!(
+            after[rise_core::ResourceKind::Food as usize].limit,
+            Some(100)
+        );
+        assert_eq!(after, host.commerce_income(owner));
+        assert_eq!(guest.checksum(), host.checksum());
+    }
+
+    #[test]
     fn resynced_occupation_preserves_both_deadlines() {
         let mut world = World::new_skirmish(7, &["Rome", "Egypt"]);
         let (attacker, defender) = (FactionId(0), FactionId(1));

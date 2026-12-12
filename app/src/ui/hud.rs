@@ -1,8 +1,8 @@
 use nsh_core::prelude::*;
-use rise_core::sim::AllegianceStatus;
+use rise_core::sim::{AllegianceStatus, IncomeReading};
 use rise_core::{
-    Age, BuildingKind, ResearchOrder, ResearchProject, TICKS_PER_SECOND, TechLevels, TechTrack,
-    UnitKind, WonderKind,
+    Age, BuildingKind, ResearchOrder, ResearchProject, ResourceKind, TICKS_PER_SECOND, TechLevels,
+    TechTrack, UnitKind, WonderKind,
 };
 use rise_render::SelectRect;
 
@@ -10,12 +10,13 @@ use crate::game::{Action, Controller, TacticalAction};
 use crate::match_state::{
     BuildChoice, CombatControls, CommandMode, HudState, QuickSelect, TowerResearch,
 };
-use crate::ui::style::{TEXT_MAIN, TEXT_MUTED, pressable, stat_pill};
+use crate::ui::style::{BG_PAGE, TEXT_GOLD, TEXT_MAIN, TEXT_MUTED, pressable, stat_pill};
 
 const HUD_PANEL: u32 = 0x1b211f;
 const HUD_CONTROL: u32 = 0x2a332f;
 const HUD_EDGE: u32 = 0x57645b;
 const HUD_GOLD: u32 = 0xe7cc8f;
+const HUD_CAPPED: u32 = 0xf87171;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Deck {
@@ -127,36 +128,54 @@ fn allegiance_label(tower: TowerResearch) -> String {
     }
 }
 
-fn resource_strip(ctrl: Controller) -> impl IntoElement {
+fn income_label(income: IncomeReading) -> String {
+    match income.limit {
+        Some(limit) if income.capped => format!("+{}/{limit} CAPPED", income.earned),
+        Some(limit) => format!("+{}/{limit}", income.earned),
+        None => format!("+{} uncapped", income.earned),
+    }
+}
+
+fn resource_pill(ctrl: Controller, kind: ResourceKind) -> impl IntoElement {
     view()
         .flex_row()
-        .flex_wrap()
         .items_center()
         .gap_1()
-        .child(stat_pill("Food", move || {
-            ctrl.hud.with(|h| h.resources.food.to_string())
+        .px_2()
+        .py_1()
+        .rounded_xs()
+        .bg(rgb(BG_PAGE))
+        .child(text(kind.label()).text_xs().text_color(rgb(TEXT_MUTED)))
+        .child(
+            text(move || ctrl.hud.with(|h| h.resources.amount(kind).to_string()))
+                .text_xs()
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(TEXT_GOLD)),
+        )
+        .child(dynamic(move || {
+            let income = ctrl.hud.with(|h| h.income[kind as usize]);
+            text(income_label(income))
+                .text_xs()
+                .text_color(rgb(if income.capped { HUD_CAPPED } else { TEXT_MAIN }))
+                .into_element()
         }))
-        .child(stat_pill("Timber", move || {
-            ctrl.hud.with(|h| h.resources.timber.to_string())
-        }))
-        .child(stat_pill("Metal", move || {
-            ctrl.hud.with(|h| h.resources.metal.to_string())
-        }))
-        .child(stat_pill("Wealth", move || {
-            ctrl.hud.with(|h| h.resources.wealth.to_string())
-        }))
-        .child(stat_pill("Knowledge", move || {
-            ctrl.hud.with(|h| h.resources.knowledge.to_string())
-        }))
-        .child(stat_pill("Oil", move || {
-            ctrl.hud.with(|h| h.resources.oil.to_string())
-        }))
-        .child(stat_pill("Pop", move || {
-            ctrl.hud.with(|h| format!("{}/{}", h.pop_used, h.pop_cap))
-        }))
-        .child(stat_pill("WP", move || {
-            ctrl.hud.with(|h| h.wonder_points.to_string())
-        }))
+}
+
+fn resource_strip(ctrl: Controller) -> impl IntoElement {
+    let mut row = view().flex_row().flex_wrap().items_center().gap_1().child(
+        text("Income / 30s game time")
+            .text_xs()
+            .text_color(rgb(TEXT_MUTED)),
+    );
+    for kind in ResourceKind::ALL {
+        row = row.child(resource_pill(ctrl, kind));
+    }
+    row.child(stat_pill("Pop", move || {
+        ctrl.hud.with(|h| format!("{}/{}", h.pop_used, h.pop_cap))
+    }))
+    .child(stat_pill("WP", move || {
+        ctrl.hud.with(|h| h.wonder_points.to_string())
+    }))
 }
 
 fn tech_strip(ctrl: Controller) -> impl IntoElement {

@@ -90,6 +90,28 @@ pub enum ResourceKind {
     Oil,
 }
 
+impl ResourceKind {
+    pub const ALL: [Self; 6] = [
+        Self::Food,
+        Self::Timber,
+        Self::Metal,
+        Self::Wealth,
+        Self::Knowledge,
+        Self::Oil,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Food => "Food",
+            Self::Timber => "Timber",
+            Self::Metal => "Metal",
+            Self::Wealth => "Wealth",
+            Self::Knowledge => "Knowledge",
+            Self::Oil => "Oil",
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Resources {
     pub food: i32,
@@ -101,6 +123,17 @@ pub struct Resources {
 }
 
 impl Resources {
+    pub const fn amount(self, kind: ResourceKind) -> i32 {
+        match kind {
+            ResourceKind::Food => self.food,
+            ResourceKind::Timber => self.timber,
+            ResourceKind::Metal => self.metal,
+            ResourceKind::Wealth => self.wealth,
+            ResourceKind::Knowledge => self.knowledge,
+            ResourceKind::Oil => self.oil,
+        }
+    }
+
     pub const fn new(
         food: i32,
         timber: i32,
