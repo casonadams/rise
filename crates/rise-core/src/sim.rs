@@ -545,6 +545,11 @@ impl World {
         let can_train = self.buildings.get(&building_id).is_some_and(|b| {
             b.owner == actor
                 && self.city_usable(b.id)
+                && b.kind.military_requirement().is_none_or(|(age, military)| {
+                    self.factions
+                        .get(&actor)
+                        .is_some_and(|f| f.age >= age && f.tech.military >= military)
+                })
                 && b.kind.can_train(kind)
                 && b.queue.len() < 5
         });
@@ -599,6 +604,13 @@ impl World {
         kind: BuildingKind,
         tile: (i32, i32),
     ) -> bool {
+        if kind.military_requirement().is_some_and(|(age, military)| {
+            self.factions
+                .get(&actor)
+                .is_none_or(|f| f.age < age || f.tech.military < military)
+        }) {
+            return false;
+        }
         if !self.map.is_passable(tile.0, tile.1)
             || self.map.owner_at(tile.0, tile.1) != Some(actor)
             || self.rare_occupies(tile)
@@ -627,7 +639,9 @@ impl World {
             | BuildingKind::Barracks
             | BuildingKind::Library
             | BuildingKind::Wonder
-            | BuildingKind::Watchtower => true,
+            | BuildingKind::Watchtower
+            | BuildingKind::Stable
+            | BuildingKind::SiegeFactory => true,
         }
     }
 
@@ -1142,6 +1156,9 @@ fn starting_positions(map_size: i32, count: usize) -> Vec<(i32, i32)> {
     ];
     slots.into_iter().take(count).collect()
 }
+
+#[cfg(test)]
+mod classical_military_tests;
 
 #[cfg(test)]
 mod tests {

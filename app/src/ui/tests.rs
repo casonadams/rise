@@ -7,13 +7,13 @@ use nsh_core::{
 };
 use rise_core::sim::{AllegianceStatus, IncomeReading};
 use rise_core::{
-    BuildingKind, EntityId, FactionId, ResearchOrder, ResourceKind, Resources, TICKS_PER_SECOND,
-    TechTrack,
+    Age, BuildingKind, EntityId, FactionId, ResearchOrder, ResourceKind, Resources,
+    TICKS_PER_SECOND, TechTrack, UnitKind,
 };
 use rise_net::{PlayerId, RoomCode, SeatInfo, SeatKind};
 
 use crate::game::{Action, Controller, Screen};
-use crate::match_state::{BuildChoice, HudState, QuickSelect, TowerResearch};
+use crate::match_state::{BuildChoice, CommandMode, HudState, QuickSelect, TowerResearch};
 
 #[derive(Clone, Copy)]
 enum Fixture {
@@ -24,6 +24,8 @@ enum Fixture {
     SelectedCitizen,
     Income,
     SelectedWatchtower(AllegianceStatus),
+    MilitaryPlacement(BuildingKind, Age, u8),
+    MilitaryProducer(BuildingKind),
 }
 
 thread_local! {
@@ -78,6 +80,14 @@ fn configure_fixture(ctrl: Controller, fixture: Fixture) {
             });
             ctrl.screen.set(Screen::Playing);
         }
+        Fixture::MilitaryPlacement(kind, age, military) => {
+            ctrl.hud.set(military_placement(kind, age, military));
+            ctrl.screen.set(Screen::Playing);
+        }
+        Fixture::MilitaryProducer(kind) => {
+            ctrl.hud.set(military_producer(kind));
+            ctrl.screen.set(Screen::Playing);
+        }
         Fixture::SelectedWatchtower(allegiance) => {
             ctrl.hud.set(HudState {
                 selected_building: Some(BuildingKind::Watchtower),
@@ -107,6 +117,27 @@ fn configure_fixture(ctrl: Controller, fixture: Fixture) {
             ctrl.is_host.set(matches!(fixture, Fixture::HostLobby));
             ctrl.screen.set(Screen::Lobby);
         }
+    }
+}
+
+fn military_placement(kind: BuildingKind, age: Age, military: u8) -> HudState {
+    let mut hud = HudState {
+        can_build: true,
+        age,
+        command_mode: CommandMode::Place(BuildChoice::Building(kind)),
+        ..HudState::default()
+    };
+    hud.tech.military = military;
+    hud
+}
+
+fn military_producer(kind: BuildingKind) -> HudState {
+    HudState {
+        age: Age::Classical,
+        selected_building: Some(kind),
+        selected_count: 1,
+        selected_label: kind.spec().label.into(),
+        ..HudState::default()
     }
 }
 
@@ -284,11 +315,50 @@ fn selecting_a_citizen_opens_the_build_palette() {
     for (label, building) in [
         ("Farm", BuildingKind::Farm),
         ("Watchtower", BuildingKind::Watchtower),
+        ("Stable", BuildingKind::Stable),
+        ("Siege Factory", BuildingKind::SiegeFactory),
     ] {
         assert!(matches!(
             press_in_fixture(Fixture::SelectedCitizen, label),
             Action::StartBuild(BuildChoice::Building(kind)) if kind == building
         ));
+    }
+}
+
+#[test]
+fn classical_military_buildings_show_requirements_and_producer_commands() {
+    for (building, level, units) in [
+        (BuildingKind::Stable, 1, &[UnitKind::Cavalry][..]),
+        (
+            BuildingKind::SiegeFactory,
+            2,
+            &[UnitKind::Siege, UnitKind::SupplyWagon][..],
+        ),
+    ] {
+        for (age, military) in [(Age::Ancient, level), (Age::Classical, level - 1)] {
+            let (_, ui) = mount_test_ui(Fixture::MilitaryPlacement(building, age, military));
+            let requirement = format!(
+                "{} requires Classical Age and Military {level}",
+                building.spec().label
+            );
+            assert!(text_node(&ui, &requirement).is_some(), "{requirement}");
+        }
+        let (_, ui) = mount_test_ui(Fixture::MilitaryPlacement(building, Age::Classical, level));
+        let placing = format!(
+            "Placing: {} (click in borders, Esc to cancel)",
+            building.spec().label
+        );
+        assert!(text_node(&ui, &placing).is_some(), "{placing}");
+
+        let (_, ui) = mount_test_ui(Fixture::MilitaryProducer(building));
+        assert!(text_node(&ui, "Right-click ground to set a rally flag.").is_some());
+        for &unit in units {
+            let label = format!("+ {}", unit.era_label(Age::Classical));
+            assert!(matches!(
+                press_in_fixture(Fixture::MilitaryProducer(building), &label),
+                Action::QueueTrain(kind) if kind == unit
+            ));
+        }
     }
 }
 

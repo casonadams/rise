@@ -464,6 +464,8 @@ pub enum BuildingKind {
     Wonder,
     Market,
     Watchtower,
+    Stable,
+    SiegeFactory,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -485,7 +487,7 @@ pub struct BuildingAttackSpec {
     pub cooldown_ticks: u16,
 }
 
-const BUILDING_SPECS: [BuildingSpec; 9] = [
+const BUILDING_SPECS: [BuildingSpec; 11] = [
     BuildingSpec {
         label: "City",
         cost: Resources::new(10, 10, 0, 0, 0, 0),
@@ -576,6 +578,26 @@ const BUILDING_SPECS: [BuildingSpec; 9] = [
         vision_radius: 7,
         passive_yield: None,
     },
+    BuildingSpec {
+        label: "Stable",
+        cost: Resources::new(0, 120, 30, 0, 0, 0),
+        max_hp: 550,
+        footprint: 2,
+        border_radius: 3,
+        pop_cap: 5,
+        vision_radius: 8,
+        passive_yield: None,
+    },
+    BuildingSpec {
+        label: "Siege Factory",
+        cost: Resources::new(0, 150, 50, 0, 0, 0),
+        max_hp: 550,
+        footprint: 2,
+        border_radius: 3,
+        pop_cap: 5,
+        vision_radius: 8,
+        passive_yield: None,
+    },
 ];
 
 impl BuildingKind {
@@ -605,12 +627,30 @@ impl BuildingKind {
             | Self::Library
             | Self::Wonder
             | Self::Market
-            | Self::Watchtower => None,
+            | Self::Watchtower
+            | Self::Stable
+            | Self::SiegeFactory => None,
         }
     }
 
     pub const fn requires_builder(self) -> bool {
         matches!(self, Self::City | Self::Market | Self::Watchtower)
+    }
+
+    pub const fn military_requirement(self) -> Option<(Age, u8)> {
+        match self {
+            Self::Stable => Some((Age::Classical, 1)),
+            Self::SiegeFactory => Some((Age::Classical, 2)),
+            Self::City
+            | Self::Farm
+            | Self::Woodcutter
+            | Self::Mine
+            | Self::Barracks
+            | Self::Library
+            | Self::Wonder
+            | Self::Market
+            | Self::Watchtower => None,
+        }
     }
 
     pub const fn can_train(self, unit: UnitKind) -> bool {
@@ -620,13 +660,10 @@ impl BuildingKind {
                 | (Self::Market, UnitKind::Caravan | UnitKind::Merchant)
                 | (
                     Self::Barracks,
-                    UnitKind::Hoplite
-                        | UnitKind::Slinger
-                        | UnitKind::Cavalry
-                        | UnitKind::Siege
-                        | UnitKind::SupplyWagon
-                        | UnitKind::Scout
+                    UnitKind::Hoplite | UnitKind::Slinger | UnitKind::Scout
                 )
+                | (Self::Stable, UnitKind::Cavalry)
+                | (Self::SiegeFactory, UnitKind::Siege | UnitKind::SupplyWagon)
         )
     }
 }

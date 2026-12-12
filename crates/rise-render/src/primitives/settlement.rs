@@ -102,6 +102,58 @@ pub(super) fn barracks() -> Mesh {
     m
 }
 
+pub(super) fn stable() -> Mesh {
+    let mut m = Mesh::default();
+    cube(&mut m, 0.7, 0.0, 0.1, 0.58, STONE_DARK);
+    cube(&mut m, 0.62, 0.1, 0.55, 0.48, WOOD);
+    tiled_gable(&mut m, Vec3::new(0.0, 0.55, 0.0), 0.69, 0.55, 0.3);
+    for x in [-0.42, 0.0, 0.42] {
+        block(
+            &mut m,
+            [x - 0.15, x + 0.15],
+            [0.1, 0.46],
+            [0.48, 0.5],
+            WOOD_DARK,
+        );
+        block(
+            &mut m,
+            [x - 0.15, x + 0.15],
+            [0.22, 0.26],
+            [0.5, 0.52],
+            WOOD,
+        );
+    }
+    banner(&mut m, 0.57, 0.5, 0.55, 0.98);
+    m
+}
+
+pub(super) fn siege_factory() -> Mesh {
+    let mut m = Mesh::default();
+    cube(&mut m, 0.7, 0.0, 0.1, 0.58, STONE_DARK);
+    cube(&mut m, 0.61, 0.1, 0.78, 0.48, STONE);
+    tiled_gable(&mut m, Vec3::new(0.0, 0.78, 0.0), 0.68, 0.55, 0.32);
+    block(&mut m, [-0.26, 0.26], [0.1, 0.64], [0.48, 0.51], WOOD_DARK);
+    for x in [-0.2, 0.0, 0.2] {
+        block(
+            &mut m,
+            [x - 0.025, x + 0.025],
+            [0.1, 0.64],
+            [0.51, 0.53],
+            WOOD,
+        );
+    }
+    block(
+        &mut m,
+        [0.36, 0.53],
+        [0.72, 1.28],
+        [-0.3, -0.13],
+        STONE_DARK,
+    );
+    block(&mut m, [0.33, 0.56], [1.22, 1.3], [-0.33, -0.1], STONE);
+    banner(&mut m, -0.53, 0.5, 0.78, 1.2);
+    m
+}
+
 pub(super) fn woodcutter() -> Mesh {
     let mut m = Mesh::default();
     cube(&mut m, 0.64, 0.0, 0.08, 0.55, WOOD_DARK);

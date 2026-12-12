@@ -539,6 +539,11 @@ fn rare_status(hud: &HudState) -> String {
 fn placement_label(choice: BuildChoice, hud: &HudState) -> String {
     let label = choice.label();
     let kind = choice.building_kind();
+    if let Some((age, military)) = kind.military_requirement()
+        && (hud.age < age || hud.tech.military < military)
+    {
+        return format!("{label} requires {} and Military {military}", age.label());
+    }
     if kind == BuildingKind::City && hud.cities.0 >= hud.cities.1 {
         "City limit reached: research Civic".into()
     } else if kind == BuildingKind::Market && hud.tech.commerce == 0 {
@@ -618,6 +623,8 @@ fn build_row(ctrl: Controller) -> impl IntoElement {
         BuildingKind::Woodcutter,
         BuildingKind::Mine,
         BuildingKind::Barracks,
+        BuildingKind::Stable,
+        BuildingKind::SiegeFactory,
         BuildingKind::Watchtower,
         BuildingKind::Library,
         BuildingKind::City,
@@ -773,9 +780,12 @@ fn order_hint(h: &HudState) -> String {
         return rare_status(h);
     }
     match h.selected_building {
-        Some(BuildingKind::City | BuildingKind::Barracks) => {
-            "Right-click ground to set a rally flag."
-        }
+        Some(
+            BuildingKind::City
+            | BuildingKind::Barracks
+            | BuildingKind::Stable
+            | BuildingKind::SiegeFactory,
+        ) => "Right-click ground to set a rally flag.",
         Some(BuildingKind::Library) => "Civic unlocks another city and extends your borders.",
         Some(BuildingKind::Farm | BuildingKind::Woodcutter) => "Click again to select a worker.",
         Some(

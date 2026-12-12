@@ -113,6 +113,42 @@ mod tests {
     }
 
     #[test]
+    fn classical_production_orders_round_trip_and_build_on_both_peers() {
+        let owner = FactionId(0);
+        let mut host = World::new_skirmish(7, &["Rome"]);
+        let faction = host.factions.get_mut(&owner).unwrap();
+        faction.age = rise_core::Age::Classical;
+        faction.tech.military = 2;
+        faction.resources.timber = 500;
+        faction.resources.metal = 500;
+        let mut guest = host.clone();
+
+        for kind in [BuildingKind::Stable, BuildingKind::SiegeFactory] {
+            let tile = (0..host.map.height)
+                .flat_map(|y| (0..host.map.width).map(move |x| (x, y)))
+                .find(|&tile| host.can_place_building(owner, kind, tile))
+                .unwrap();
+            let wire = encode(&ToGuest::TurnCommit(TurnBatch {
+                turn: host.tick.0,
+                commands: vec![(owner, Command::Build { kind, tile })],
+            }))
+            .unwrap();
+            let ToGuest::TurnCommit(batch) = decode(&wire).unwrap() else {
+                unreachable!("expected turn commit");
+            };
+            host.step(&batch.commands);
+            guest.step(&batch.commands);
+            assert!(
+                guest
+                    .buildings
+                    .values()
+                    .any(|b| b.kind == kind && b.tile == tile)
+            );
+        }
+        assert_eq!(host.checksum(), guest.checksum());
+    }
+
+    #[test]
     fn resynced_research_keeps_its_remaining_time() {
         let mut world = World::new_skirmish(7, &["Rome"]);
         let owner = FactionId(0);

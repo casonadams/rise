@@ -161,7 +161,9 @@ impl World {
             | BuildingKind::Mine
             | BuildingKind::Barracks
             | BuildingKind::Library
-            | BuildingKind::Wonder => return None,
+            | BuildingKind::Wonder
+            | BuildingKind::Stable
+            | BuildingKind::SiegeFactory => return None,
         };
         self.factions[&owner]
             .resources

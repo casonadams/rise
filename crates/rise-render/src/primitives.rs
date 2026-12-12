@@ -43,6 +43,8 @@ impl Default for MeshLibrary {
             Building(BuildingKind::Wonder),
             Building(BuildingKind::Market),
             Building(BuildingKind::Watchtower),
+            Building(BuildingKind::Stable),
+            Building(BuildingKind::SiegeFactory),
             Unit(UnitKind::Citizen),
             Unit(UnitKind::Hoplite),
             Unit(UnitKind::Slinger),
@@ -96,6 +98,8 @@ fn building_mesh(kind: BuildingKind) -> Mesh {
         BuildingKind::Farm => return settlement::farm(),
         BuildingKind::Woodcutter => return settlement::woodcutter(),
         BuildingKind::Watchtower => return settlement::watchtower(),
+        BuildingKind::Stable => return settlement::stable(),
+        BuildingKind::SiegeFactory => return settlement::siege_factory(),
         BuildingKind::Mine => (
             &[(0.56, 0.0, 0.55, 0.48, ORE), (0.22, 0.55, 0.82, 0.2, TEAM)],
             &[],
@@ -364,6 +368,11 @@ mod tests {
         assert!(lib.get(MeshKey::Building(BuildingKind::City)).is_some());
         assert!(
             lib.get(MeshKey::Building(BuildingKind::Watchtower))
+                .is_some()
+        );
+        assert!(lib.get(MeshKey::Building(BuildingKind::Stable)).is_some());
+        assert!(
+            lib.get(MeshKey::Building(BuildingKind::SiegeFactory))
                 .is_some()
         );
         assert!(lib.get(MeshKey::Unit(UnitKind::Cavalry)).is_some());
