@@ -26,6 +26,7 @@ use crate::types::{
 use crate::vision::{Visibility, VisionGrid};
 use crate::wonder::{WONDER_VICTORY_POINTS, WonderKind};
 
+pub(crate) use self::capture::in_capture_range;
 pub use self::capture::{CapitalSiege, CityStatus};
 #[cfg(test)]
 use self::defense::ATTRITION_INTERVAL;
@@ -885,7 +886,7 @@ impl World {
 
     fn step_attack(&mut self, id: EntityId, unit: &Unit, target_id: EntityId, cooldown: u16) {
         if let Some(center) = self.infantry_capture_target(unit, target_id) {
-            if unit.pos.distance(center) > capture::CAPTURE_RADIUS {
+            if !in_capture_range(center, unit.pos) {
                 self.step_move(unit, center);
             } else if let Some(u) = self.units.get_mut(&id) {
                 u.order = Order::Idle;

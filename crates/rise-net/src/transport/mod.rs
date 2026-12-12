@@ -16,7 +16,7 @@ pub use host::{HostEvent, HostTransport};
 use crate::code::RoomCode;
 use crate::protocol::{FrameError, PlayerId, ToGuest, ToHost, decode, encode};
 
-pub const ALPN: &[u8] = b"rise/10";
+pub const ALPN: &[u8] = b"rise/11";
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub fn quic_config() -> QuicTransportConfig {

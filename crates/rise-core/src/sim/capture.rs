@@ -6,7 +6,7 @@ use super::World;
 use crate::fixed::FIXED_SCALE;
 use crate::types::{BuildingKind, EntityId, FactionId, TICKS_PER_SECOND, UnitKind};
 
-pub(super) const CAPTURE_RADIUS: i32 = 5 * FIXED_SCALE;
+const CAPTURE_RADIUS: i32 = 5 * FIXED_SCALE;
 const ASSIMILATION_TICKS: u64 = 120 * TICKS_PER_SECOND as u64;
 const CAPITAL_HOLD_TICKS: u64 = 180 * TICKS_PER_SECOND as u64;
 
@@ -30,6 +30,10 @@ pub struct CapitalSiege {
 
 pub(super) const fn is_capture_infantry(kind: UnitKind) -> bool {
     matches!(kind, UnitKind::Hoplite | UnitKind::Slinger)
+}
+
+pub(crate) fn in_capture_range(center: crate::Vec2, position: crate::Vec2) -> bool {
+    position.distance(center) <= CAPTURE_RADIUS
 }
 
 impl World {
@@ -102,7 +106,7 @@ impl World {
         for unit in self.units.values().filter(|u| {
             u.hp > 0
                 && u.kind.is_combatant()
-                && u.pos.distance(pos) <= CAPTURE_RADIUS
+                && in_capture_range(pos, u.pos)
                 && self.factions.get(&u.owner).is_some_and(|f| !f.defeated)
         }) {
             let entry = strength.entry(unit.owner).or_default();

@@ -1,4 +1,5 @@
 mod campaign;
+mod counterattack;
 
 use crate::Vec2;
 use crate::sim::{Faction, ResearchProject, World};
@@ -18,12 +19,21 @@ pub fn decide_commands(world: &World, faction: FactionId) -> Vec<Command> {
 
     let mut commands = Vec::new();
     assign_idle_citizens(world, faction, &mut commands);
-    if let Some(cmd) = opening_purchase(world, faction, state) {
-        commands.push(cmd);
-    }
-    if let Some(cmd) = campaign::expedition(world, faction) {
-        commands.push(cmd);
-    }
+    let (purchase, military) =
+        if let Some(siege) = world.capital_sieges().find(|s| s.defender == faction) {
+            (
+                maybe_train_hoplite(world, faction, state)
+                    .or_else(|| maybe_build_barracks(world, faction, state)),
+                counterattack::retake_capital(world, siege),
+            )
+        } else {
+            (
+                opening_purchase(world, faction, state),
+                campaign::expedition(world, faction),
+            )
+        };
+    commands.extend(purchase);
+    commands.extend(military);
     commands
 }
 
