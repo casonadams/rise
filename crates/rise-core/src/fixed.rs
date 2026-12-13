@@ -37,6 +37,10 @@ impl Vec2 {
         dx * dx + dy * dy
     }
 
+    pub fn within(self, other: Self, radius: i32) -> bool {
+        radius >= 0 && self.distance_sq(other) <= i64::from(radius).pow(2)
+    }
+
     pub fn distance(self, other: Self) -> i32 {
         isqrt_u64(self.distance_sq(other) as u64) as i32
     }

@@ -1,9 +1,11 @@
+mod campaign;
 #[cfg(target_arch = "wasm32")]
 mod entropy;
 mod game;
 mod identity;
 mod match_state;
 mod net_session;
+mod skirmish;
 mod ui;
 
 use nsh_core::prelude::*;
@@ -17,3 +19,6 @@ fn native(registry: &mut Registry) {
 pub fn App() -> impl IntoElement {
     ui::root(game::Controller::start())
 }
+
+#[cfg(test)]
+mod test_ui;

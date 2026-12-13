@@ -78,21 +78,35 @@ impl TechLevels {
     }
 
     pub fn discount(self, cost: Resources) -> Resources {
-        let pct = (100 - i32::from(self.science) * 8).max(44);
-        cost.scaled_percent(pct)
+        cost.scaled_percent(100 - self.discount_percent())
+    }
+
+    pub fn discount_percent(self) -> i32 {
+        (i32::from(self.science) * 8).min(56)
+    }
+
+    pub const fn research_rate(self) -> u32 {
+        100 + 10 * self.science as u32
+    }
+
+    pub const fn projected(mut self, track: TechTrack, level: u8) -> Option<Self> {
+        if level > MAX_TECH_LEVEL {
+            return None;
+        }
+        match track {
+            TechTrack::Military => self.military = level,
+            TechTrack::Civic => self.civic = level,
+            TechTrack::Commerce => self.commerce = level,
+            TechTrack::Science => self.science = level,
+        }
+        Some(self)
     }
 
     pub fn increment(&mut self, track: TechTrack) -> bool {
-        let slot = match track {
-            TechTrack::Military => &mut self.military,
-            TechTrack::Civic => &mut self.civic,
-            TechTrack::Commerce => &mut self.commerce,
-            TechTrack::Science => &mut self.science,
-        };
-        if *slot >= MAX_TECH_LEVEL {
+        let Some(next) = self.projected(track, self.level(track).saturating_add(1)) else {
             return false;
-        }
-        *slot += 1;
+        };
+        *self = next;
         true
     }
 
@@ -120,6 +134,27 @@ impl TechLevels {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn level_previews_match_the_steps_and_never_replace_other_research() {
+        use crate::sim::Council;
+        let council = Council::default();
+        let mut current = TechLevels::default();
+        for track in TechTrack::ALL {
+            let original = current;
+            for level in 1..=MAX_TECH_LEVEL {
+                let preview = original.projected(track, level).unwrap();
+                assert!(current.increment(track));
+                assert_eq!(preview, current);
+                assert_eq!(preview.level(track), level);
+            }
+            assert_eq!(original.projected(track, MAX_TECH_LEVEL + 1), None);
+        }
+        assert_eq!(current.commerce_limit(&council), 500);
+        assert_eq!(current.city_limit(&council), 8);
+        assert_eq!(current.research_rate(), 170);
+        assert_eq!(current.discount_percent(), 56);
+    }
 
     #[test]
     fn science_discounts_costs_and_tracks_cap_at_max_level() {

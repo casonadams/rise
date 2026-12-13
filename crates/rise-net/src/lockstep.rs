@@ -15,14 +15,16 @@ pub enum TurnStatus {
 pub struct LockstepCoordinator {
     next_turn: u64,
     active_humans: BTreeSet<FactionId>,
-    pending: BTreeMap<u64, BTreeMap<FactionId, Vec<Command>>>,
-    checksums: BTreeMap<u64, BTreeMap<FactionId, [u8; 32]>>,
+    ai_takeovers: BTreeSet<FactionId>,
+    pending: BTreeMap<FactionId, Vec<Command>>,
+    checksums: BTreeMap<FactionId, [u8; 32]>,
 }
 
 impl LockstepCoordinator {
     pub fn new(humans: impl IntoIterator<Item = FactionId>) -> Self {
         Self {
             next_turn: 0,
+            ai_takeovers: BTreeSet::new(),
             active_humans: humans.into_iter().collect(),
             pending: BTreeMap::new(),
             checksums: BTreeMap::new(),
@@ -33,12 +35,14 @@ impl LockstepCoordinator {
         self.next_turn
     }
 
-    pub fn set_human_connected(&mut self, faction: FactionId, connected: bool) {
-        if connected {
-            self.active_humans.insert(faction);
-        } else {
-            self.active_humans.remove(&faction);
+    pub fn disconnect(&mut self, faction: FactionId) -> TurnStatus {
+        if !self.active_humans.remove(&faction) {
+            return TurnStatus::Waiting;
         }
+        self.pending.remove(&faction);
+        self.checksums.remove(&faction);
+        self.ai_takeovers.insert(faction);
+        self.try_commit()
     }
 
     pub fn submit(
@@ -48,42 +52,37 @@ impl LockstepCoordinator {
         commands: Vec<Command>,
         checksum: Option<[u8; 32]>,
     ) -> TurnStatus {
-        if turn < self.next_turn {
+        if turn != self.next_turn || !self.active_humans.contains(&faction) {
             return TurnStatus::Waiting;
         }
-        self.pending
-            .entry(turn)
-            .or_default()
-            .insert(faction, commands);
-
+        let entry = self.pending.entry(faction);
+        let std::collections::btree_map::Entry::Vacant(slot) = entry else {
+            return TurnStatus::Waiting;
+        };
+        slot.insert(commands);
         if let Some(hash) = checksum {
-            let entry = self.checksums.entry(turn).or_default();
-            if let Some((_, &first_hash)) = entry.iter().next()
-                && first_hash != hash
-            {
-                return TurnStatus::DesyncDetected {
-                    turn,
-                    offender: faction,
-                };
-            }
-            entry.insert(faction, hash);
+            self.checksums.insert(faction, hash);
         }
-
         self.try_commit()
     }
 
     pub fn try_commit(&mut self) -> TurnStatus {
         let turn = self.next_turn;
-        let ready = self.active_humans.iter().all(|f| {
-            self.pending
-                .get(&turn)
-                .is_some_and(|map| map.contains_key(f))
-        });
-        if !ready {
+        if self.active_humans.is_empty()
+            || !self
+                .active_humans
+                .iter()
+                .all(|f| self.pending.contains_key(f))
+        {
             return TurnStatus::Waiting;
         }
-        let by_faction = self.pending.remove(&turn).unwrap_or_default();
-        self.checksums.remove(&turn);
+        let hashes = std::mem::take(&mut self.checksums);
+        if let Some(first) = hashes.values().next()
+            && let Some((&offender, _)) = hashes.iter().find(|(_, hash)| *hash != first)
+        {
+            return TurnStatus::DesyncDetected { turn, offender };
+        }
+        let by_faction = std::mem::take(&mut self.pending);
         self.next_turn += 1;
 
         let mut commands = Vec::new();
@@ -92,7 +91,11 @@ impl LockstepCoordinator {
                 commands.push((faction, cmd));
             }
         }
-        TurnStatus::Ready(TurnBatch { turn, commands })
+        TurnStatus::Ready(TurnBatch {
+            turn,
+            commands,
+            ai_takeovers: self.ai_takeovers.iter().copied().collect(),
+        })
     }
 }
 
@@ -118,6 +121,7 @@ mod tests {
             status,
             TurnStatus::Ready(TurnBatch {
                 turn: 0,
+                ai_takeovers: Vec::new(),
                 commands: vec![(FactionId(0), cmd0)],
             })
         );

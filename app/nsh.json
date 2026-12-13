@@ -5,6 +5,7 @@
   "build": 1,
   "rust": ".",
   "root": "App",
+  "icon": "../assets/rise.png",
   "appearance": "dark",
   "web": {
     "base": "/rise/",

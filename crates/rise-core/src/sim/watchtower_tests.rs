@@ -259,16 +259,16 @@ fn allegiance_cancels_on_tower_destruction_and_survives_after_completion() {
     world.apply_command(owner, &allegiance_order(tower));
     world.buildings.get_mut(&tower).unwrap().hp = 0;
     world.cleanup_destroyed();
-    world.step_research();
+    world.step_research(&mut TickReport::default());
     assert_eq!(world.allegiance(owner), AllegianceStatus::Available);
     assert_eq!(world.border_attrition_damage(owner), 0);
     let replacement = world.spawn_building(owner, BuildingKind::Watchtower, (11, 10));
     world.apply_command(owner, &allegiance_order(replacement));
     for _ in 0..399 {
-        world.step_research();
+        world.step_research(&mut TickReport::default());
     }
     assert_eq!(world.allegiance(owner), AllegianceStatus::Researching(1));
-    world.step_research();
+    world.step_research(&mut TickReport::default());
     assert_eq!(world.allegiance(owner), AllegianceStatus::Complete);
     world.buildings.get_mut(&replacement).unwrap().hp = 0;
     world.cleanup_destroyed();

@@ -1,17 +1,12 @@
 use serde::{Deserialize, Serialize};
 
 use super::World;
-use crate::tech::{TechLevels, TechTrack};
+use crate::tech::TechTrack;
 use crate::types::{
     Age, BuildingKind, EntityId, FactionId, ResearchOrder, Resources, TICKS_PER_SECOND,
 };
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ResearchProject {
-    Technology(TechTrack),
-    AdvanceTo(Age),
-    Allegiance,
-}
+pub use crate::types::ResearchProject;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AllegianceStatus {
@@ -21,20 +16,27 @@ pub enum AllegianceStatus {
 }
 
 impl ResearchProject {
-    fn duration(self, tech: TechLevels) -> u32 {
+    fn duration(self, faction: &super::Faction) -> u32 {
+        let tech = faction.tech;
         let frames = match self {
             Self::Technology(track) => 200 + 75 * u32::from(tech.level(track)),
             Self::AdvanceTo(age) => 250 + 150 * age as u32,
             Self::Allegiance => 300,
         };
         // https://riseofnations.fandom.com/wiki/Frame: 15 reference frames per game second.
-        (frames * TICKS_PER_SECOND * 100).div_ceil(15 * (100 + 10 * u32::from(tech.science)))
+        let pct = if faction.council.has(super::Law::ScholarsCourt) {
+            100 - super::Law::STUDY_REDUCTION
+        } else {
+            100
+        };
+        (frames * TICKS_PER_SECOND * pct).div_ceil(15 * tech.research_rate())
     }
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ResearchJob {
     project: ResearchProject,
+    price: Resources,
     ticks_left: Option<u32>,
 }
 
@@ -47,7 +49,7 @@ impl World {
             .find_map(|(project, ticks)| {
                 (project == ResearchProject::Allegiance).then(|| {
                     AllegianceStatus::Researching(
-                        ticks.unwrap_or_else(|| project.duration(self.factions[&owner].tech)),
+                        ticks.unwrap_or_else(|| project.duration(&self.factions[&owner])),
                     )
                 })
             })
@@ -55,11 +57,8 @@ impl World {
     }
 
     pub fn allegiance_cost(&self, owner: FactionId) -> Resources {
-        let faction = &self.factions[&owner];
-        faction
-            .nation
-            .scale_research_cost(faction.tech.discount(Resources::new(0, 0, 60, 60, 0, 0)))
-            .scaled_percent(100 - self.rare_discount(owner, ResearchProject::Allegiance))
+        self.research_offer(owner, ResearchProject::Allegiance)
+            .map_or_else(Resources::default, |q| q.cost)
     }
 
     pub(super) fn apply_research_order(&mut self, actor: FactionId, order: ResearchOrder) {
@@ -92,9 +91,15 @@ impl World {
                 .or_default()
                 .push_back(ResearchJob {
                     project: ResearchProject::Allegiance,
+                    price: cost,
                     ticks_left: None,
                 });
         }
+    }
+
+    pub fn current_research(&self, building: EntityId) -> Option<(ResearchProject, u32)> {
+        let head = self.research.get(&building)?.front()?;
+        Some((head.project, head.ticks_left?))
     }
 
     pub fn research_jobs(
@@ -120,6 +125,11 @@ impl World {
         {
             return;
         }
+        if project == ResearchProject::AdvanceTo(Age::Classical)
+            && self.factions[&actor].tech.classical_techs_missing() != 0
+        {
+            return;
+        }
         let Some(library) = self
             .buildings
             .values()
@@ -132,42 +142,74 @@ impl World {
         else {
             return;
         };
-        let discount = self.rare_discount(actor, project);
-        let Some(faction) = self.factions.get_mut(&actor) else {
+        let Some(quote) = self.research_offer(actor, project) else {
             return;
         };
-        let cost = match project {
-            ResearchProject::Technology(track) => faction.tech.next_cost(track),
-            ResearchProject::AdvanceTo(Age::Classical)
-                if faction.tech.classical_techs_missing() != 0 =>
-            {
-                None
-            }
-            ResearchProject::AdvanceTo(_) => faction
-                .age
-                .advance_cost()
-                .map(|cost| faction.tech.discount(cost)),
-            ResearchProject::Allegiance => None,
-        };
-        if let Some(cost) = cost
-            && faction.resources.spend(
-                faction
-                    .nation
-                    .scale_research_cost(cost)
-                    .scaled_percent(100 - discount),
-            )
+        if self
+            .factions
+            .get_mut(&actor)
+            .is_some_and(|f| f.resources.spend(quote.cost))
         {
             self.research
                 .entry(library.id)
                 .or_default()
                 .push_back(ResearchJob {
                     project,
+                    price: quote.cost,
                     ticks_left: None,
                 });
         }
     }
 
-    pub(super) fn step_research(&mut self) {
+    pub fn research_offer(
+        &self,
+        actor: FactionId,
+        project: ResearchProject,
+    ) -> Option<super::Offer> {
+        let faction = self.factions.get(&actor)?;
+        let base = match project {
+            ResearchProject::Technology(track) => faction.tech.next_cost(track)?,
+            ResearchProject::AdvanceTo(next) => {
+                if faction.age.next() != Some(next) {
+                    return None;
+                }
+                faction.tech.discount(faction.age.advance_cost()?)
+            }
+            ResearchProject::Allegiance => {
+                faction.tech.discount(Resources::new(0, 0, 60, 60, 0, 0))
+            }
+        };
+        let cost = faction
+            .nation
+            .scale_research_cost(base)
+            .scaled_percent(100 - self.rare_discount(actor, project));
+        let cost = if faction.council.has(super::Law::PublicSchools) {
+            cost.scaled_percent(100 - super::Law::STUDY_DISCOUNT)
+        } else {
+            cost
+        };
+        Some(super::Offer {
+            cost,
+            ticks: project.duration(faction),
+        })
+    }
+
+    pub(super) fn cancel_research(&mut self, owner: FactionId, project: ResearchProject) {
+        for (site, jobs) in &mut self.research {
+            if self.buildings.get(site).is_none_or(|b| b.owner != owner) {
+                continue;
+            }
+            if let Some(index) = jobs.iter().position(|job| job.project == project)
+                && let Some(job) = jobs.remove(index)
+                && let Some(f) = self.factions.get_mut(&owner)
+            {
+                f.resources.refund(job.price);
+                break;
+            }
+        }
+    }
+
+    pub(super) fn step_research(&mut self, report: &mut super::TickReport) {
         let mut completed = Vec::new();
         self.research.retain(|id, jobs| {
             let Some(library) = self.buildings.get(id) else {
@@ -179,7 +221,7 @@ impl World {
             };
             let remaining = job
                 .ticks_left
-                .get_or_insert_with(|| job.project.duration(faction.tech));
+                .get_or_insert_with(|| job.project.duration(faction));
             *remaining -= 1;
             if *remaining == 0 {
                 completed.push((library.owner, job.project));
@@ -189,6 +231,9 @@ impl World {
         });
         for (owner, project) in completed {
             self.complete_research(owner, project);
+            report
+                .events
+                .push((owner, super::Event::Discovered(project)));
         }
     }
 
@@ -205,7 +250,10 @@ impl World {
                     TechTrack::Military | TechTrack::Commerce => {}
                 }
             }
-            ResearchProject::AdvanceTo(age) => faction.age = age,
+            ResearchProject::AdvanceTo(age) => {
+                let previous = std::mem::replace(&mut faction.age, age);
+                self.upgrade_force(owner, previous, age);
+            }
             ResearchProject::Allegiance => {
                 self.allegiance_complete.insert(owner);
             }

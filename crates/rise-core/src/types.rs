@@ -1,13 +1,19 @@
 use serde::{Deserialize, Serialize};
 
 use crate::fixed::{FIXED_SCALE, Vec2};
-use crate::tech::TechTrack;
+use crate::tech::{TechLevels, TechTrack};
 use crate::wonder::WonderKind;
 
 pub const TICKS_PER_SECOND: u32 = 20;
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FactionId(pub u8);
+
+impl FactionId {
+    pub fn seat_number(self) -> u16 {
+        u16::from(self.0) + 1
+    }
+}
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct EntityId(pub u32);
@@ -36,6 +42,17 @@ pub enum Age {
 }
 
 impl Age {
+    pub const ALL: [Self; 8] = [
+        Self::Ancient,
+        Self::Classical,
+        Self::Medieval,
+        Self::Gunpowder,
+        Self::Enlightenment,
+        Self::Industrial,
+        Self::Modern,
+        Self::Information,
+    ];
+
     pub const fn next(self) -> Option<Self> {
         match self {
             Self::Ancient => Some(Self::Classical),
@@ -189,6 +206,12 @@ impl Resources {
         )
     }
 
+    pub(crate) fn refund(&mut self, price: Self) {
+        for kind in ResourceKind::ALL {
+            self.add_kind(kind, price.amount(kind));
+        }
+    }
+
     pub fn add_kind(&mut self, kind: ResourceKind, amount: i32) {
         match kind {
             ResourceKind::Food => self.food += amount,
@@ -212,6 +235,9 @@ pub enum UnitKind {
     Scout,
     Caravan,
     Merchant,
+    FishingBoat,
+    Warship,
+    TradeShip,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -229,7 +255,7 @@ pub struct UnitSpec {
     pub vision_radius: i32,
 }
 
-const UNIT_SPECS: [UnitSpec; 9] = [
+const UNIT_SPECS: [UnitSpec; UnitKind::ALL.len()] = [
     UnitSpec {
         label: "Citizen",
         cost: Resources::new(50, 0, 0, 0, 0, 0),
@@ -347,108 +373,198 @@ const UNIT_SPECS: [UnitSpec; 9] = [
         pop_cost: 1,
         vision_radius: 3,
     },
+    UnitSpec {
+        label: "Fishing Boat",
+        cost: Resources::new(0, 50, 0, 0, 0, 0),
+        max_hp: 80,
+        attack: 0,
+        building_damage_pct: 0,
+        range: 0,
+        speed_per_tick: 115,
+        cooldown_ticks: 0,
+        train_ticks: 200,
+        pop_cost: 1,
+        vision_radius: 6,
+    },
+    UnitSpec {
+        label: "Galley",
+        cost: Resources::new(0, 85, 30, 30, 0, 0),
+        max_hp: 210,
+        attack: 15,
+        building_damage_pct: 80,
+        range: 5 * FIXED_SCALE,
+        speed_per_tick: 155,
+        cooldown_ticks: 23,
+        train_ticks: 330,
+        pop_cost: 2,
+        vision_radius: 9,
+    },
+    UnitSpec {
+        label: "Trade Ship",
+        cost: Resources::new(20, 60, 0, 20, 0, 0),
+        max_hp: 140,
+        attack: 0,
+        building_damage_pct: 0,
+        range: 0,
+        speed_per_tick: 120,
+        cooldown_ticks: 0,
+        train_ticks: 260,
+        pop_cost: 1,
+        vision_radius: 5,
+    },
+];
+
+const ERA_LABELS: [[&str; Age::ALL.len()]; UnitKind::ALL.len()] = [
+    ["Citizen"; Age::ALL.len()],
+    [
+        "Hoplite",
+        "Hoplite",
+        "Pikeman",
+        "Musketeer",
+        "Musketeer",
+        "Rifleman",
+        "Infantry",
+        "Infantry",
+    ],
+    [
+        "Slinger",
+        "Archer",
+        "Crossbowman",
+        "Skirmisher",
+        "Skirmisher",
+        "Machine Gun",
+        "Machine Gun",
+        "Machine Gun",
+    ],
+    [
+        "Light Horse",
+        "Light Horse",
+        "Knight",
+        "Cuirassier",
+        "Cuirassier",
+        "Armored Car",
+        "Main Tank",
+        "Main Tank",
+    ],
+    [
+        "Catapult",
+        "Catapult",
+        "Trebuchet",
+        "Bombard",
+        "Cannon",
+        "Artillery",
+        "Howitzer",
+        "Rocket Art.",
+    ],
+    [
+        "Supply Wagon",
+        "Supply Wagon",
+        "Supply Wagon",
+        "Supply Wagon",
+        "Supply Wagon",
+        "Supply Truck",
+        "Supply Truck",
+        "Supply Truck",
+    ],
+    ["Scout"; 8],
+    ["Caravan"; 8],
+    ["Merchant"; 8],
+    [
+        "Fishing Boat",
+        "Fishing Boat",
+        "Fishing Boat",
+        "Fishing Boat",
+        "Fishing Boat",
+        "Trawler",
+        "Trawler",
+        "Trawler",
+    ],
+    [
+        "Galley", "Galley", "Galleon", "Galleon", "Galleon", "Cruiser", "Corvette", "Corvette",
+    ],
+    [
+        "Trade Ship",
+        "Trade Ship",
+        "Trade Ship",
+        "Trade Ship",
+        "Trade Ship",
+        "Freighter",
+        "Freighter",
+        "Freighter",
+    ],
 ];
 
 impl UnitKind {
+    pub const ALL: [Self; 12] = [
+        Self::Citizen,
+        Self::Hoplite,
+        Self::Slinger,
+        Self::Cavalry,
+        Self::Siege,
+        Self::SupplyWagon,
+        Self::Scout,
+        Self::Caravan,
+        Self::Merchant,
+        Self::FishingBoat,
+        Self::Warship,
+        Self::TradeShip,
+    ];
     pub const fn spec(self) -> UnitSpec {
         UNIT_SPECS[self as usize]
     }
 
+    pub const fn can_escort(self) -> bool {
+        self.is_combatant() || matches!(self, Self::SupplyWagon)
+    }
+
+    pub const fn trade_terminal(self) -> Option<BuildingKind> {
+        match self {
+            Self::Caravan => Some(BuildingKind::City),
+            Self::TradeShip => Some(BuildingKind::Harbor),
+            Self::Citizen
+            | Self::Hoplite
+            | Self::Slinger
+            | Self::Cavalry
+            | Self::Siege
+            | Self::SupplyWagon
+            | Self::Scout
+            | Self::Merchant
+            | Self::FishingBoat
+            | Self::Warship => None,
+        }
+    }
+
+    pub const fn is_vessel(self) -> bool {
+        matches!(self, Self::FishingBoat | Self::TradeShip | Self::Warship)
+    }
+
     pub const fn is_combatant(self) -> bool {
-        !matches!(
+        matches!(
             self,
-            Self::Citizen | Self::SupplyWagon | Self::Scout | Self::Caravan | Self::Merchant
+            Self::Hoplite | Self::Slinger | Self::Cavalry | Self::Siege | Self::Warship
         )
     }
 
+    pub const fn is_land_combatant(self) -> bool {
+        self.is_combatant() && !self.is_vessel()
+    }
+
     pub const fn counter_percent(self, target: Self) -> i32 {
-        match (self, target) {
+        if matches!(
+            (self, target),
             (Self::Hoplite, Self::Cavalry)
-            | (Self::Cavalry, Self::Slinger | Self::Siege)
-            | (Self::Slinger, Self::Hoplite) => 150,
-            (
-                Self::Citizen
-                | Self::Hoplite
-                | Self::Slinger
-                | Self::Cavalry
-                | Self::Siege
-                | Self::SupplyWagon
-                | Self::Scout
-                | Self::Caravan
-                | Self::Merchant,
-                Self::Citizen
-                | Self::Hoplite
-                | Self::Slinger
-                | Self::Cavalry
-                | Self::Siege
-                | Self::SupplyWagon
-                | Self::Scout
-                | Self::Caravan
-                | Self::Merchant,
-            ) => 100,
+                | (Self::Cavalry, Self::Slinger | Self::Siege)
+                | (Self::Slinger, Self::Hoplite)
+        ) {
+            150
+        } else if matches!(self, Self::Warship) && target.is_vessel() {
+            135
+        } else {
+            100
         }
     }
 
     pub const fn era_label(self, age: Age) -> &'static str {
-        const ERA_LABELS: [[&str; 8]; 9] = [
-            [
-                "Citizen", "Citizen", "Citizen", "Citizen", "Citizen", "Citizen", "Citizen",
-                "Citizen",
-            ],
-            [
-                "Hoplite",
-                "Hoplite",
-                "Pikeman",
-                "Musketeer",
-                "Musketeer",
-                "Rifleman",
-                "Infantry",
-                "Infantry",
-            ],
-            [
-                "Slinger",
-                "Archer",
-                "Crossbowman",
-                "Skirmisher",
-                "Skirmisher",
-                "Machine Gun",
-                "Machine Gun",
-                "Machine Gun",
-            ],
-            [
-                "Light Horse",
-                "Light Horse",
-                "Knight",
-                "Cuirassier",
-                "Cuirassier",
-                "Armored Car",
-                "Main Tank",
-                "Main Tank",
-            ],
-            [
-                "Catapult",
-                "Catapult",
-                "Trebuchet",
-                "Bombard",
-                "Cannon",
-                "Artillery",
-                "Howitzer",
-                "Rocket Art.",
-            ],
-            [
-                "Supply Wagon",
-                "Supply Wagon",
-                "Supply Wagon",
-                "Supply Wagon",
-                "Supply Wagon",
-                "Supply Truck",
-                "Supply Truck",
-                "Supply Truck",
-            ],
-            ["Scout"; 8],
-            ["Caravan"; 8],
-            ["Merchant"; 8],
-        ];
         ERA_LABELS[self as usize][age as usize]
     }
 }
@@ -466,6 +582,13 @@ pub enum BuildingKind {
     Watchtower,
     Stable,
     SiegeFactory,
+    Granary,
+    LumberMill,
+    Smelter,
+    Fort,
+    OilWell,
+    Harbor,
+    Airfield,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -487,7 +610,24 @@ pub struct BuildingAttackSpec {
     pub cooldown_ticks: u16,
 }
 
-const BUILDING_SPECS: [BuildingSpec; 11] = [
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BuildingRequirement {
+    pub age: Age,
+    pub track: TechTrack,
+    pub level: u8,
+}
+
+impl BuildingRequirement {
+    pub const fn new(age: Age, track: TechTrack, level: u8) -> Self {
+        Self { age, track, level }
+    }
+
+    pub fn met(self, age: Age, tech: TechLevels) -> bool {
+        age >= self.age && tech.level(self.track) >= self.level
+    }
+}
+
+const BUILDING_SPECS: [BuildingSpec; 18] = [
     BuildingSpec {
         label: "City",
         cost: Resources::new(10, 10, 0, 0, 0, 0),
@@ -598,15 +738,112 @@ const BUILDING_SPECS: [BuildingSpec; 11] = [
         vision_radius: 8,
         passive_yield: None,
     },
+    BuildingSpec {
+        label: "Granary",
+        cost: Resources::new(0, 80, 0, 20, 0, 0),
+        max_hp: 380,
+        footprint: 2,
+        border_radius: 0,
+        pop_cap: 0,
+        vision_radius: 5,
+        passive_yield: None,
+    },
+    BuildingSpec {
+        label: "Lumber Mill",
+        cost: Resources::new(70, 0, 0, 20, 0, 0),
+        max_hp: 380,
+        footprint: 2,
+        border_radius: 0,
+        pop_cap: 0,
+        vision_radius: 5,
+        passive_yield: None,
+    },
+    BuildingSpec {
+        label: "Smelter",
+        cost: Resources::new(0, 100, 0, 50, 0, 0),
+        max_hp: 480,
+        footprint: 2,
+        border_radius: 0,
+        pop_cap: 0,
+        vision_radius: 5,
+        passive_yield: None,
+    },
+    BuildingSpec {
+        label: "Fort",
+        cost: Resources::new(0, 160, 110, 60, 0, 0),
+        max_hp: 1000,
+        footprint: 3,
+        border_radius: 6,
+        pop_cap: 5,
+        vision_radius: 10,
+        passive_yield: None,
+    },
+    BuildingSpec {
+        label: "Oil Well",
+        cost: Resources::new(0, 120, 80, 60, 0, 0),
+        max_hp: 550,
+        footprint: 2,
+        border_radius: 0,
+        pop_cap: 0,
+        vision_radius: 4,
+        passive_yield: Some((ResourceKind::Oil, 3)),
+    },
+    BuildingSpec {
+        label: "Harbor",
+        cost: Resources::new(0, 90, 0, 30, 0, 0),
+        max_hp: 670,
+        footprint: 2,
+        border_radius: 0,
+        pop_cap: 0,
+        vision_radius: 10,
+        passive_yield: None,
+    },
+    BuildingSpec {
+        label: "Airfield",
+        cost: Resources::new(0, 135, 100, 80, 0, 0),
+        max_hp: 740,
+        footprint: 3,
+        border_radius: 0,
+        pop_cap: 0,
+        vision_radius: 9,
+        passive_yield: None,
+    },
 ];
 
 impl BuildingKind {
+    pub const ALL: [Self; BUILDING_SPECS.len()] = [
+        Self::City,
+        Self::Farm,
+        Self::Woodcutter,
+        Self::Mine,
+        Self::Barracks,
+        Self::Library,
+        Self::Wonder,
+        Self::Market,
+        Self::Watchtower,
+        Self::Stable,
+        Self::SiegeFactory,
+        Self::Granary,
+        Self::LumberMill,
+        Self::Smelter,
+        Self::Fort,
+        Self::OilWell,
+        Self::Harbor,
+        Self::Airfield,
+    ];
+
     pub const fn spec(self) -> BuildingSpec {
         BUILDING_SPECS[self as usize]
     }
 
     pub const fn attack_spec(self) -> Option<BuildingAttackSpec> {
-        if matches!(self, Self::Watchtower) {
+        if matches!(self, Self::Fort) {
+            Some(BuildingAttackSpec {
+                damage: 20,
+                range: FIXED_SCALE * 7,
+                cooldown_ticks: 20,
+            })
+        } else if matches!(self, Self::Watchtower) {
             Some(BuildingAttackSpec {
                 damage: 12,
                 range: FIXED_SCALE * 6,
@@ -629,18 +866,56 @@ impl BuildingKind {
             | Self::Market
             | Self::Watchtower
             | Self::Stable
-            | Self::SiegeFactory => None,
+            | Self::SiegeFactory
+            | Self::Granary
+            | Self::LumberMill
+            | Self::Smelter
+            | Self::Fort
+            | Self::OilWell
+            | Self::Harbor
+            | Self::Airfield => None,
         }
     }
 
-    pub const fn requires_builder(self) -> bool {
-        matches!(self, Self::City | Self::Market | Self::Watchtower)
+    pub const fn construction_ticks(self) -> Option<u32> {
+        let seconds = match self {
+            Self::City => 40,
+            Self::Market => 28,
+            Self::Watchtower => 14,
+            Self::Granary | Self::LumberMill | Self::Smelter => 12,
+            Self::Fort => 26,
+            Self::OilWell => 16,
+            Self::Harbor => 18,
+            Self::Airfield => 24,
+            Self::Farm
+            | Self::Woodcutter
+            | Self::Mine
+            | Self::Barracks
+            | Self::Library
+            | Self::Wonder
+            | Self::Stable
+            | Self::SiegeFactory => return None,
+        };
+        Some(seconds * TICKS_PER_SECOND)
     }
 
-    pub const fn military_requirement(self) -> Option<(Age, u8)> {
+    pub const fn requires_builder(self) -> bool {
+        self.construction_ticks().is_some()
+    }
+
+    pub const fn requirement(self) -> Option<BuildingRequirement> {
+        use BuildingRequirement as Req;
         match self {
-            Self::Stable => Some((Age::Classical, 1)),
-            Self::SiegeFactory => Some((Age::Classical, 2)),
+            Self::Stable => Some(Req::new(Age::Classical, TechTrack::Military, 1)),
+            Self::SiegeFactory => Some(Req::new(Age::Classical, TechTrack::Military, 2)),
+            Self::Granary | Self::LumberMill => {
+                Some(Req::new(Age::Classical, TechTrack::Science, 1))
+            }
+            Self::Smelter => Some(Req::new(Age::Medieval, TechTrack::Science, 2)),
+            Self::Fort => Some(Req::new(Age::Medieval, TechTrack::Military, 2)),
+            Self::OilWell => Some(Req::new(Age::Industrial, TechTrack::Science, 2)),
+            Self::Airfield => Some(Req::new(Age::Industrial, TechTrack::Science, 3)),
+            Self::Market | Self::Harbor => Some(Req::new(Age::Ancient, TechTrack::Commerce, 1)),
             Self::City
             | Self::Farm
             | Self::Woodcutter
@@ -648,9 +923,16 @@ impl BuildingKind {
             | Self::Barracks
             | Self::Library
             | Self::Wonder
-            | Self::Market
             | Self::Watchtower => None,
         }
+    }
+
+    pub fn unlocked(self, age: Age, tech: TechLevels) -> bool {
+        self.requirement().is_none_or(|req| req.met(age, tech))
+    }
+
+    pub fn trains_units(self) -> bool {
+        UnitKind::ALL.into_iter().any(|unit| self.can_train(unit))
     }
 
     pub const fn can_train(self, unit: UnitKind) -> bool {
@@ -658,6 +940,10 @@ impl BuildingKind {
             (self, unit),
             (Self::City, UnitKind::Citizen)
                 | (Self::Market, UnitKind::Caravan | UnitKind::Merchant)
+                | (
+                    Self::Harbor,
+                    UnitKind::FishingBoat | UnitKind::TradeShip | UnitKind::Warship
+                )
                 | (
                     Self::Barracks,
                     UnitKind::Hoplite | UnitKind::Slinger | UnitKind::Scout
@@ -684,6 +970,21 @@ pub enum TradeLeg {
     Inbound,
 }
 
+impl TradeLeg {
+    pub const fn established(self) -> bool {
+        matches!(self, Self::Inbound | Self::Outbound)
+    }
+
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Approach => Self::FirstOutbound,
+            Self::FirstOutbound => Self::FirstReturn,
+            Self::FirstReturn | Self::Inbound => Self::Outbound,
+            Self::Outbound => Self::Inbound,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MerchantDeployment {
     Approaching,
@@ -692,14 +993,35 @@ pub enum MerchantDeployment {
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GarrisonAssignment {
+pub enum WorkerAssignment {
     Work(EntityId),
     Gather(EntityId),
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Maneuver {
+    Hold,
+    Patrol(Vec2),
+    Escort(EntityId),
+    Explore,
+    Repair(EntityId),
+    Recover,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Duty {
+    Holding,
+    Patrolling { home: Vec2, destination: Vec2 },
+    Escorting(EntityId),
+    Exploring(Vec2),
+    Repairing(EntityId),
+    Recovering(EntityId),
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Order {
     Idle,
+    Duty(Duty),
     MoveTo(Vec2),
     Attack(EntityId),
     Gather(EntityId),
@@ -707,9 +1029,10 @@ pub enum Order {
     Construct,
     Garrison {
         city: EntityId,
-        resume: Option<GarrisonAssignment>,
+        resume: Option<WorkerAssignment>,
     },
     Trade(TradeRoute),
+    Fish(Vec2),
     DeployMerchant {
         site: EntityId,
         deployment: MerchantDeployment,
@@ -722,6 +1045,7 @@ pub enum Order {
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub enum Command {
+    Manage(ManagementOrder),
     Move {
         units: Vec<EntityId>,
         target: Vec2,
@@ -775,7 +1099,80 @@ pub enum Command {
     },
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResearchProject {
+    Technology(TechTrack),
+    AdvanceTo(Age),
+    Allegiance,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Exchange {
+    Buy(ResourceKind),
+    Sell(ResourceKind),
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProductionOrder {
+    ClearRally,
+    Repeat(UnitKind),
+    FinishQueue,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub enum ManagementOrder {
+    March {
+        units: Vec<EntityId>,
+        plan: crate::sim::March,
+    },
+    Council(crate::sim::CouncilOrder),
+    Production {
+        building: EntityId,
+        order: ProductionOrder,
+    },
+    Aid {
+        recipient: FactionId,
+        resource: ResourceKind,
+    },
+    Assign {
+        units: Vec<EntityId>,
+        maneuver: Maneuver,
+    },
+    CancelTraining(EntityId),
+    CancelResearch(ResearchProject),
+    Trade(Exchange),
+    Stop(Vec<EntityId>),
+    Staff(Staffing),
+    Dispatch(crate::sim::FlightPlan),
+    Envoy(crate::sim::EnvoyOrder),
+    Team(crate::sim::TeamOrder),
+    Route(crate::sim::RouteOrder),
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Staffing {
+    Fill(EntityId),
+    Release(EntityId),
+    NewSite {
+        citizen: EntityId,
+        kind: BuildingKind,
+        tile: (i32, i32),
+    },
+    Assist {
+        citizen: EntityId,
+        tile: (i32, i32),
+    },
+}
+
 impl Command {
+    pub const fn assist(citizen: EntityId, tile: (i32, i32)) -> Self {
+        Self::Manage(ManagementOrder::Staff(Staffing::Assist { citizen, tile }))
+    }
+
+    pub fn assign(units: Vec<EntityId>, maneuver: Maneuver) -> Self {
+        Self::Manage(ManagementOrder::Assign { units, maneuver })
+    }
+
     pub const fn research(track: TechTrack) -> Self {
         Self::Research(ResearchOrder::Library(track))
     }

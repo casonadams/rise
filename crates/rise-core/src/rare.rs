@@ -45,6 +45,28 @@ impl RareDiscount {
 }
 
 impl RareKind {
+    pub const RATE: i32 = 10;
+
+    pub fn production(
+        self,
+        age: crate::Age,
+        nation: crate::Nation,
+    ) -> impl Iterator<Item = ResourceKind> {
+        self.spec()
+            .income
+            .into_iter()
+            .filter(move |kind| match kind {
+                ResourceKind::Metal => age >= crate::Age::Classical,
+                ResourceKind::Knowledge => {
+                    age >= crate::Age::Classical || nation == crate::Nation::Greece
+                }
+                ResourceKind::Food
+                | ResourceKind::Timber
+                | ResourceKind::Wealth
+                | ResourceKind::Oil => true,
+            })
+    }
+
     pub(crate) const ALL: [Self; 5] = [
         Self::Papyrus,
         Self::Silk,

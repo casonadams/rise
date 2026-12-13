@@ -46,6 +46,7 @@ fn infantry(id: EntityId, owner: FactionId, pos: Vec2, order: Order) -> Unit {
         kind: UnitKind::Hoplite,
         hp: UnitKind::Hoplite.spec().max_hp,
         cooldown: 0,
+        service: crate::sim::Service::default(),
     }
 }
 

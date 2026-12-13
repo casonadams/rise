@@ -2981,14 +2981,20 @@ name = "rise-app"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "base64 0.22.1",
+ "blake3",
  "getrandom 0.4.3",
  "iroh",
+ "miniz_oxide",
  "n0-future",
  "nsh-base",
  "nsh-core",
+ "postcard",
  "rise-core",
  "rise-net",
  "rise-render",
+ "serde",
+ "serde_json",
  "tokio",
 ]
 
@@ -2999,6 +3005,7 @@ dependencies = [
  "blake3",
  "postcard",
  "serde",
+ "wasm-bindgen-test",
 ]
 
 [[package]]

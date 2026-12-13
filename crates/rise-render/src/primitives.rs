@@ -33,38 +33,14 @@ impl Default for MeshLibrary {
     fn default() -> Self {
         use MeshKey::{Building, Resource, Unit};
 
-        let meshes = [
-            Building(BuildingKind::City),
-            Building(BuildingKind::Farm),
-            Building(BuildingKind::Woodcutter),
-            Building(BuildingKind::Mine),
-            Building(BuildingKind::Barracks),
-            Building(BuildingKind::Library),
-            Building(BuildingKind::Wonder),
-            Building(BuildingKind::Market),
-            Building(BuildingKind::Watchtower),
-            Building(BuildingKind::Stable),
-            Building(BuildingKind::SiegeFactory),
-            Unit(UnitKind::Citizen),
-            Unit(UnitKind::Hoplite),
-            Unit(UnitKind::Slinger),
-            Unit(UnitKind::Cavalry),
-            Unit(UnitKind::Siege),
-            Unit(UnitKind::SupplyWagon),
-            Unit(UnitKind::Scout),
-            Unit(UnitKind::Caravan),
-            Unit(UnitKind::Merchant),
-            MeshKey::TradePost,
-            Resource(ResourceKind::Food),
-            Resource(ResourceKind::Timber),
-            Resource(ResourceKind::Metal),
-            Resource(ResourceKind::Wealth),
-            Resource(ResourceKind::Knowledge),
-            Resource(ResourceKind::Oil),
-        ]
-        .into_iter()
-        .map(|key| (key, procedural_mesh(key)))
-        .collect();
+        let meshes = BuildingKind::ALL
+            .into_iter()
+            .map(Building)
+            .chain(UnitKind::ALL.into_iter().map(Unit))
+            .chain(ResourceKind::ALL.into_iter().map(Resource))
+            .chain([MeshKey::TradePost])
+            .map(|key| (key, procedural_mesh(key)))
+            .collect();
         Self { meshes }
     }
 }
@@ -90,41 +66,28 @@ fn cube(m: &mut Mesh, half_x: f32, y0: f32, y1: f32, half_z: f32, paint: Surface
 }
 
 fn building_mesh(kind: BuildingKind) -> Mesh {
-    type Wall = (f32, f32, f32, f32, SurfacePaint);
-    type Roof = (f32, f32, f32, SurfacePaint);
-    let (walls, roofs): (&[Wall], &[Roof]) = match kind {
-        BuildingKind::City => return settlement::city(),
-        BuildingKind::Barracks => return settlement::barracks(),
-        BuildingKind::Farm => return settlement::farm(),
-        BuildingKind::Woodcutter => return settlement::woodcutter(),
-        BuildingKind::Watchtower => return settlement::watchtower(),
-        BuildingKind::Stable => return settlement::stable(),
-        BuildingKind::SiegeFactory => return settlement::siege_factory(),
-        BuildingKind::Mine => (
-            &[(0.56, 0.0, 0.55, 0.48, ORE), (0.22, 0.55, 0.82, 0.2, TEAM)],
-            &[],
-        ),
-        BuildingKind::Library => return settlement::library(),
-        BuildingKind::Wonder => (
-            &[(0.78, 0.0, 0.18, 0.72, STONE)],
-            &[(0.18, 0.76, 1.55, ROOF_GOLD), (1.5, 0.24, 0.34, TEAM)],
-        ),
-        BuildingKind::Market => (
-            &[
-                (0.62, 0.0, 0.16, 0.52, STONE),
-                (0.48, 0.16, 0.5, 0.34, WOOD),
-            ],
-            &[(0.5, 0.52, 0.32, TEAM)],
-        ),
-    };
-    let mut mesh = Mesh::default();
-    for &(half_x, bottom, top, half_z, paint) in walls {
-        cube(&mut mesh, half_x, bottom, top, half_z, paint);
-    }
-    for &(base, half_width, height, paint) in roofs {
-        mesh.add_pyramid(Vec3::new(0.0, base, 0.0), half_width, height, paint);
-    }
-    mesh
+    use settlement::*;
+    const BUILDERS: [fn() -> Mesh; BuildingKind::ALL.len()] = [
+        city,
+        farm,
+        woodcutter,
+        mine,
+        barracks,
+        library,
+        wonder,
+        market,
+        watchtower,
+        stable,
+        siege_factory,
+        granary,
+        lumber_mill,
+        smelter,
+        fort,
+        oil_well,
+        harbor,
+        airfield,
+    ];
+    BUILDERS[kind as usize]()
 }
 
 fn person(
@@ -195,8 +158,24 @@ fn procedural_mesh(key: MeshKey) -> Mesh {
     let mut m = Mesh::default();
     match key {
         MeshKey::Building(kind) => return building_mesh(kind),
-        MeshKey::Unit(UnitKind::Citizen) => return citizen(),
-        MeshKey::Unit(UnitKind::Hoplite) => {
+        MeshKey::Unit(kind) => return unit_mesh(kind),
+        MeshKey::TradePost => {
+            cube(&mut m, 0.29, 0.0, 0.29, 0.29, WOOD);
+            m.add_pyramid(Vec3::new(0.0, 0.29, 0.0), 0.34, 0.29, TEAM);
+        }
+        MeshKey::Resource(kind) => return resource_mesh(kind),
+    }
+    m
+}
+
+fn unit_mesh(kind: UnitKind) -> Mesh {
+    let mut m = Mesh::default();
+    match kind {
+        UnitKind::Citizen => return citizen(),
+        UnitKind::FishingBoat => return vessel(0.32, 0.2),
+        UnitKind::Warship => return vessel(0.62, 0.7),
+        UnitKind::TradeShip => return vessel(0.47, 0.5),
+        UnitKind::Hoplite => {
             dressed_person(&mut m, 0.16, 0.48, true);
             add_gear(
                 &mut m,
@@ -208,7 +187,7 @@ fn procedural_mesh(key: MeshKey) -> Mesh {
             m.add_pyramid(Vec3::new(-0.21, 0.84, 0.0), 0.04, 0.1, STONE);
             cube(&mut m, 0.04, 0.67, 0.74, 0.13, ROOF_GOLD);
         }
-        MeshKey::Unit(UnitKind::Slinger) => {
+        UnitKind::Slinger => {
             dressed_person(&mut m, 0.13, 0.45, false);
             add_gear(
                 &mut m,
@@ -218,34 +197,44 @@ fn procedural_mesh(key: MeshKey) -> Mesh {
                 ],
             );
         }
-        MeshKey::Unit(UnitKind::Cavalry) => return cavalry(),
-        MeshKey::Unit(UnitKind::Siege) => {
+        UnitKind::Cavalry => return cavalry(),
+        UnitKind::Siege => {
             cube(&mut m, 0.34, 0.0, 0.26, 0.24, WOOD);
             cube(&mut m, 0.14, 0.26, 0.62, 0.14, STONE_DARK);
             m.add_pyramid(Vec3::new(0.0, 0.62, 0.0), 0.16, 0.24, TEAM);
         }
-        MeshKey::Unit(UnitKind::SupplyWagon) => {
+        UnitKind::SupplyWagon => {
             cube(&mut m, 0.3, 0.0, 0.22, 0.2, WOOD);
             cube(&mut m, 0.26, 0.22, 0.56, 0.18, STONE);
             m.add_pyramid(Vec3::new(0.0, 0.56, 0.0), 0.26, 0.16, TEAM);
         }
-        MeshKey::Unit(UnitKind::Scout) => return scout(),
-        MeshKey::Unit(UnitKind::Caravan) => {
+        UnitKind::Scout => return scout(),
+        UnitKind::Caravan => {
             cube(&mut m, 0.31, 0.0, 0.22, 0.17, WOOD);
             cube(&mut m, 0.19, 0.22, 0.43, 0.15, WHEAT);
             m.add_pyramid(Vec3::new(0.0, 0.43, 0.0), 0.21, 0.16, TEAM);
         }
-        MeshKey::Unit(UnitKind::Merchant) => {
+        UnitKind::Merchant => {
             person(&mut m, 0.11, 0.45, 0.1, 0.61, SKIN);
             cube(&mut m, 0.17, 0.12, 0.36, 0.19, WHEAT);
         }
-        MeshKey::TradePost => {
-            cube(&mut m, 0.29, 0.0, 0.29, 0.29, WOOD);
-            m.add_pyramid(Vec3::new(0.0, 0.29, 0.0), 0.34, 0.29, TEAM);
-        }
-        MeshKey::Resource(kind) => return resource_mesh(kind),
     }
     m
+}
+fn vessel(half_length: f32, height: f32) -> Mesh {
+    let mut hull = Mesh::default();
+    cube(&mut hull, half_length, 0., 0.16, 0.15, WOOD);
+    cube(&mut hull, half_length * 0.85, 0.16, 0.21, 0.14, ROOF_GOLD);
+    cube(&mut hull, 0.02, 0.21, 0.36 + height, 0.02, WOOD);
+    cube(
+        &mut hull,
+        half_length * 0.44,
+        0.3,
+        0.3 + height,
+        0.025,
+        TEAM,
+    );
+    hull
 }
 
 fn citizen() -> Mesh {
@@ -366,6 +355,11 @@ mod tests {
     fn default_library_provides_meshes_for_every_entity_kind() {
         let lib = MeshLibrary::default();
         assert!(lib.get(MeshKey::Building(BuildingKind::City)).is_some());
+        assert!(lib.get(MeshKey::Building(BuildingKind::Granary)).is_some());
+        assert_ne!(
+            building_mesh(BuildingKind::Granary),
+            building_mesh(BuildingKind::Farm)
+        );
         assert!(
             lib.get(MeshKey::Building(BuildingKind::Watchtower))
                 .is_some()

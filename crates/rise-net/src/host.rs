@@ -1,6 +1,5 @@
-use std::collections::BTreeMap;
-
-use rise_core::{Command, FactionId, World};
+use crate::{Lobby, LobbyChange, RoomRules};
+use rise_core::{Command, FactionId, Nation, World};
 
 use crate::code::RoomCode;
 use crate::lockstep::{LockstepCoordinator, TurnStatus};
@@ -25,30 +24,33 @@ pub struct HostRoom {
     code: RoomCode,
     host_id: PlayerId,
     stage: HostStage,
-    seats: Vec<SeatInfo>,
-    by_player: BTreeMap<PlayerId, FactionId>,
+    lobby: Lobby,
     coordinator: Option<LockstepCoordinator>,
 }
 
 impl HostRoom {
-    pub fn new(code: RoomCode, host_id: PlayerId, host_name: String) -> Self {
+    pub fn new(
+        code: RoomCode,
+        host_id: PlayerId,
+        host_name: String,
+        nation: Nation,
+        rules: RoomRules,
+    ) -> Self {
         let host_faction = FactionId(0);
         let seats = vec![SeatInfo {
             faction: host_faction,
             name: host_name,
+            nation,
             kind: SeatKind::Human {
                 player: host_id,
                 connected: true,
             },
         }];
-        let mut by_player = BTreeMap::new();
-        by_player.insert(host_id, host_faction);
         Self {
             code,
             host_id,
             stage: HostStage::Lobby,
-            seats,
-            by_player,
+            lobby: Lobby { rules, seats },
             coordinator: None,
         }
     }
@@ -61,54 +63,65 @@ impl HostRoom {
         self.stage
     }
 
+    pub const fn lobby(&self) -> &Lobby {
+        &self.lobby
+    }
+
     pub fn seats(&self) -> &[SeatInfo] {
-        &self.seats
+        &self.lobby.seats
+    }
+
+    pub fn guests(&self) -> impl Iterator<Item = PlayerId> + '_ {
+        self.seats().iter().skip(1).filter_map(|s| match s.kind {
+            SeatKind::Human {
+                player,
+                connected: true,
+            } => Some(player),
+            SeatKind::Human {
+                connected: false, ..
+            }
+            | SeatKind::Ai => None,
+        })
     }
 
     pub fn faction_of(&self, player: PlayerId) -> Option<FactionId> {
-        self.by_player.get(&player).copied()
+        self.lobby.faction_of(player)
+    }
+
+    fn update(&self) -> Delivery {
+        Delivery::Broadcast(ToGuest::LobbyUpdate(self.lobby.clone()))
+    }
+
+    pub fn configure(&mut self, change: LobbyChange) -> Vec<Delivery> {
+        if self.stage != HostStage::Lobby {
+            return Vec::new();
+        }
+        self.lobby.change(change);
+        vec![self.update()]
     }
 
     pub fn add_ai(&mut self, name: String) -> Vec<Delivery> {
-        if self.stage != HostStage::Lobby || self.seats.len() >= MAX_PLAYERS {
+        if self.stage != HostStage::Lobby || self.seats().len() >= MAX_PLAYERS {
             return Vec::new();
         }
-        let faction = FactionId(self.seats.len() as u8);
-        self.seats.push(SeatInfo {
-            faction,
-            name,
-            kind: SeatKind::Ai,
-        });
-        vec![Delivery::Broadcast(ToGuest::LobbyUpdate {
-            seats: self.seats.clone(),
-        })]
+        self.lobby.add_ai(name);
+        vec![self.update()]
     }
 
     pub fn start_match(&mut self, seed: u64) -> Option<Vec<Delivery>> {
         if self.stage != HostStage::Lobby {
             return None;
         }
-        if self.seats.len() < 2 {
-            self.seats.push(SeatInfo {
-                faction: FactionId(1),
-                name: "Rival Empire".into(),
-                kind: SeatKind::Ai,
-            });
-        }
-        let humans = self.seats.iter().filter_map(|s| match s.kind {
-            SeatKind::Human {
-                connected: true, ..
-            } => Some(s.faction),
-            SeatKind::Human {
-                connected: false, ..
-            }
-            | SeatKind::Ai => None,
+        self.lobby.fill_empty_seats();
+        let humans = self.lobby.seats.iter().filter_map(|s| match s.kind {
+            SeatKind::Human { .. } => Some(s.faction),
+            SeatKind::Ai => None,
         });
         self.coordinator = Some(LockstepCoordinator::new(humans));
         self.stage = HostStage::Playing;
         Some(vec![Delivery::Broadcast(ToGuest::MatchStart {
             seed,
-            seats: self.seats.clone(),
+            lobby: self.lobby.clone(),
         })])
     }
 
@@ -119,38 +132,48 @@ impl HostRoom {
         authoritative_world: Option<&World>,
     ) -> Vec<Delivery> {
         match msg {
-            ToHost::Hello { name, proof } => self.handle_hello(from, name, proof),
+            ToHost::Hello {
+                name,
+                nation,
+                proof,
+            } => self.handle_hello(from, name, nation, proof),
             ToHost::TurnInput {
                 turn,
                 commands,
                 checksum,
             } => self.handle_turn_input(from, turn, commands, checksum, authoritative_world),
-            ToHost::Leave => self.handle_disconnect(from),
+            ToHost::Leave => self.handle_disconnect(from, authoritative_world),
         }
     }
 
-    pub fn handle_disconnect(&mut self, player: PlayerId) -> Vec<Delivery> {
-        let Some(faction) = self.by_player.get(&player).copied() else {
+    pub fn handle_disconnect(
+        &mut self,
+        player: PlayerId,
+        authoritative_world: Option<&World>,
+    ) -> Vec<Delivery> {
+        let Some(faction) = self.faction_of(player) else {
             return Vec::new();
         };
-        for seat in &mut self.seats {
-            if let SeatKind::Human {
-                player: p,
-                connected,
-            } = &mut seat.kind
-                && *p == player
-            {
-                *connected = false;
-            }
+        let seat = &mut self.lobby.seats[usize::from(faction.0)];
+        if player == self.host_id
+            || !matches!(
+                seat.kind,
+                SeatKind::Human {
+                    connected: true,
+                    ..
+                }
+            )
+        {
+            return Vec::new();
         }
-        let mut out = vec![Delivery::Broadcast(ToGuest::LobbyUpdate {
-            seats: self.seats.clone(),
-        })];
+        seat.kind = SeatKind::Human {
+            player,
+            connected: false,
+        };
+        let mut out = vec![self.update()];
         if let Some(coord) = &mut self.coordinator {
-            coord.set_human_connected(faction, false);
-            if let TurnStatus::Ready(batch) = coord.try_commit() {
-                out.push(Delivery::Broadcast(ToGuest::TurnCommit(batch)));
-            }
+            let status = coord.disconnect(faction);
+            out.extend(turn_deliveries(coord, status, authoritative_world));
         }
         out
     }
@@ -165,25 +188,16 @@ impl HostRoom {
         self.handle_turn_input(self.host_id, turn, commands, checksum, authoritative_world)
     }
 
-    fn handle_hello(&mut self, from: PlayerId, name: String, proof: [u8; 32]) -> Vec<Delivery> {
+    fn handle_hello(
+        &mut self,
+        from: PlayerId,
+        name: String,
+        nation: Nation,
+        proof: [u8; 32],
+    ) -> Vec<Delivery> {
         let expected = self.code.join_proof(&self.host_id.0, &from.0);
         if proof != expected {
             return vec![Delivery::To(from, ToGuest::Refused(Refusal::WrongCode))];
-        }
-        if let Some(&existing) = self.by_player.get(&from) {
-            self.mark_connected(from, true);
-            return vec![
-                Delivery::To(
-                    from,
-                    ToGuest::Welcome {
-                        faction: existing,
-                        seats: self.seats.clone(),
-                    },
-                ),
-                Delivery::Broadcast(ToGuest::LobbyUpdate {
-                    seats: self.seats.clone(),
-                }),
-            ];
         }
         if self.stage != HostStage::Lobby {
             return vec![Delivery::To(
@@ -191,44 +205,36 @@ impl HostRoom {
                 ToGuest::Refused(Refusal::AlreadyStarted),
             )];
         }
-        if self.seats.len() >= MAX_PLAYERS {
-            return vec![Delivery::To(from, ToGuest::Refused(Refusal::RoomFull))];
-        }
-        let faction = FactionId(self.seats.len() as u8);
-        self.by_player.insert(from, faction);
-        self.seats.push(SeatInfo {
-            faction,
-            name,
-            kind: SeatKind::Human {
-                player: from,
-                connected: true,
-            },
-        });
+        let human = SeatKind::Human {
+            player: from,
+            connected: true,
+        };
+        let faction = if let Some(id) = self.faction_of(from) {
+            self.lobby.seats[usize::from(id.0)].kind = human;
+            id
+        } else {
+            if self.seats().len() >= MAX_PLAYERS {
+                return vec![Delivery::To(from, ToGuest::Refused(Refusal::RoomFull))];
+            }
+            let id = FactionId(self.seats().len() as u8);
+            self.lobby.seats.push(SeatInfo {
+                faction: id,
+                name,
+                nation,
+                kind: human,
+            });
+            id
+        };
         vec![
             Delivery::To(
                 from,
                 ToGuest::Welcome {
                     faction,
-                    seats: self.seats.clone(),
+                    lobby: self.lobby.clone(),
                 },
             ),
-            Delivery::Broadcast(ToGuest::LobbyUpdate {
-                seats: self.seats.clone(),
-            }),
+            self.update(),
         ]
-    }
-
-    fn mark_connected(&mut self, player: PlayerId, is_connected: bool) {
-        for seat in &mut self.seats {
-            if let SeatKind::Human {
-                player: p,
-                connected,
-            } = &mut seat.kind
-                && *p == player
-            {
-                *connected = is_connected;
-            }
-        }
     }
 
     fn handle_turn_input(
@@ -239,25 +245,35 @@ impl HostRoom {
         checksum: Option<[u8; 32]>,
         authoritative_world: Option<&World>,
     ) -> Vec<Delivery> {
-        let Some(faction) = self.by_player.get(&from).copied() else {
+        let Some(faction) = self.faction_of(from) else {
             return Vec::new();
         };
         let Some(coord) = &mut self.coordinator else {
             return Vec::new();
         };
-        match coord.submit(faction, turn, commands, checksum) {
-            TurnStatus::Waiting => Vec::new(),
-            TurnStatus::Ready(batch) => vec![Delivery::Broadcast(ToGuest::TurnCommit(batch))],
-            TurnStatus::DesyncDetected { .. } => authoritative_world
-                .map(|w| vec![Delivery::Broadcast(ToGuest::Resync(Box::new(w.clone())))])
-                .unwrap_or_default(),
-        }
+        let status = coord.submit(faction, turn, commands, checksum);
+        turn_deliveries(coord, status, authoritative_world)
     }
 }
 
-pub fn build_world_from_seats(seed: u64, seats: &[SeatInfo]) -> World {
-    let names: Vec<&str> = seats.iter().map(|s| s.name.as_str()).collect();
-    World::new_skirmish(seed, &names)
+fn turn_deliveries(
+    coord: &mut LockstepCoordinator,
+    status: TurnStatus,
+    world: Option<&World>,
+) -> Vec<Delivery> {
+    match status {
+        TurnStatus::Waiting => Vec::new(),
+        TurnStatus::Ready(batch) => vec![Delivery::Broadcast(ToGuest::TurnCommit(batch))],
+        TurnStatus::DesyncDetected { .. } => {
+            let (Some(snapshot), TurnStatus::Ready(batch)) = (world, coord.try_commit()) else {
+                return vec![Delivery::Broadcast(ToGuest::RoomClosed)];
+            };
+            vec![
+                Delivery::Broadcast(ToGuest::Resync(Box::new(snapshot.clone()))),
+                Delivery::Broadcast(ToGuest::TurnCommit(batch)),
+            ]
+        }
+    }
 }
 
 pub fn batch_commands(batch: &TurnBatch) -> &[(FactionId, Command)] {

@@ -1,7 +1,8 @@
+mod blades;
 mod texture;
 
 use rise_core::Terrain;
-pub(super) use texture::GroundTextures;
+pub(super) use texture::{GroundTextures, hash, noise, surface};
 use web_sys::CanvasRenderingContext2d;
 
 use super::{TileStamp, trace_ellipse};
@@ -13,7 +14,7 @@ pub(super) fn detail(ctx: &CanvasRenderingContext2d, tile: &TileStamp, terrain: 
     match terrain {
         Terrain::Forest => grove(ctx, x, y, variant),
         Terrain::Hill => outcrop(ctx, x, y),
-        Terrain::Grass | Terrain::Water => {}
+        Terrain::Grass | Terrain::Water | Terrain::Bridge => {}
     }
 }
 

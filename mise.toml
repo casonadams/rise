@@ -24,9 +24,13 @@ description = "Run every Rust quality gate"
 depends = ["fmt", "clippy", "complexity", "test"]
 
 [tasks.test-canvas]
-description = "Test order markers in a headless browser (requires a WebDriver)"
+description = "Test camera controls, Wasm lockstep and the renderer in a headless browser"
 env.CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER = "wasm-bindgen-test-runner"
-run = "cargo test -p rise-render --target wasm32-unknown-unknown --test destinations"
+run = '''
+node --test app/tests/*.test.mjs
+cargo test -p rise-core --target wasm32-unknown-unknown --test lockstep
+cargo test -p rise-render --target wasm32-unknown-unknown --test destinations
+'''
 
 [tasks.web]
 description = "Package the nsh app for the web into dist/Rise (needs a wasm-capable clang)"
@@ -37,8 +41,16 @@ if [ -x "$LLVM/clang" ]; then CLANG="$LLVM/clang"; AR="$LLVM/llvm-ar"; else CLAN
 CC_wasm32_unknown_unknown="${CC_wasm32_unknown_unknown:-$CLANG}" \
 AR_wasm32_unknown_unknown="${AR_wasm32_unknown_unknown:-$AR}" \
   nsh package --target web --out ../dist
+mkdir -p ../dist/Rise/art
+cp ../assets/art/*.webp ../dist/Rise/art/
+cp acoustics.mjs audio.mjs controls.mjs fullscreen.mjs panning.mjs ../dist/Rise/
 touch ../dist/Rise/.nojekyll
 '''
+
+[tasks.portable]
+description = "Bundle the web game and local launchers into dist/Rise-local.zip"
+depends = ["web"]
+run = "python3 tools/portable/build.py"
 
 [tasks.serve]
 description = "Package the web app and serve it at http://127.0.0.1:4173/rise/"

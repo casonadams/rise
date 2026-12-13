@@ -42,8 +42,8 @@ pub(crate) fn saved_name() -> String {
     Storage::get_item(NAME_KEY).unwrap_or_else(|| "Commander".to_owned())
 }
 
-pub(crate) fn save_name(name: &str) {
-    let _ = Storage::set_item(NAME_KEY, name.to_owned());
+pub(crate) fn save_name(name: &str) -> Result<(), StoreError> {
+    Storage::set_item(NAME_KEY, name.to_owned()).map_err(|_| StoreError::StorageFull)
 }
 
 fn encode_hex(bytes: &[u8]) -> String {

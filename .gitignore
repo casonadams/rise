@@ -2,4 +2,5 @@ target/
 /dist
 /app/.nsh
 /.rho
+.DS_Store
 

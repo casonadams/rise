@@ -1,37 +1,68 @@
+mod crews;
+pub use crews::CREW_LIMIT;
+use crews::{Builder, Effort};
+
 use serde::{Deserialize, Serialize};
 
 use super::{Building, Unit, World};
 use crate::fixed::{FIXED_SCALE, Vec2};
-use crate::types::{
-    BuildingKind, EntityId, FactionId, Order, Resources, TICKS_PER_SECOND, UnitKind,
-};
+use crate::types::{BuildingKind, EntityId, FactionId, Order, Resources, UnitKind};
 
 const CITY_SPACING: i32 = 6 * FIXED_SCALE;
-const CITY_ECONOMIC_RADIUS: i32 = 6 * FIXED_SCALE;
-const CITY_BUILD_TICKS: u32 = 40 * TICKS_PER_SECOND;
-const MARKET_BUILD_TICKS: u32 = 28 * TICKS_PER_SECOND;
-const WATCHTOWER_BUILD_TICKS: u32 = 14 * TICKS_PER_SECOND;
+pub const CITY_ECONOMIC_RADIUS: i32 = 6 * FIXED_SCALE;
 const BUILD_REACH_SQ: i64 = (2 * FIXED_SCALE as i64).pow(2);
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BuildingWork {
+    pub builder: EntityId,
+    pub kind: BuildingKind,
+    pub tile: (i32, i32),
+    pub ticks_left: u32,
+    pub solo_ticks: u32,
+    pub assigned: usize,
+    pub on_site: usize,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub(super) struct ConstructionSite {
-    owner: FactionId,
+    pub(super) owner: FactionId,
     kind: BuildingKind,
     tile: (i32, i32),
     price: Resources,
-    ticks_left: u32,
+    city: Option<EntityId>,
+    effort: Effort,
+    crew: Vec<Builder>,
 }
 
 impl ConstructionSite {
-    fn advance(&mut self, worker: &mut Unit, speed_pct: i32) -> bool {
-        let target = Vec2::from_tile(self.tile.0, self.tile.1);
-        if worker.pos.distance_sq(target) > BUILD_REACH_SQ {
-            let speed = worker.kind.spec().speed_per_tick * speed_pct / 100;
-            worker.pos = worker.pos.step_toward(target, speed.max(1));
-            return false;
-        }
-        self.ticks_left -= 1;
-        self.ticks_left == 0
+    fn friendly(&self, world: &World) -> bool {
+        super::frontier::within_reach(&world.map, self.owner, self.kind, self.tile)
+            && self.city.is_none_or(|id| {
+                world
+                    .buildings
+                    .get(&id)
+                    .is_some_and(|city| city.owner == self.owner)
+            })
+    }
+
+    pub(super) fn center(&self) -> Vec2 {
+        Vec2::from_tile(self.tile.0, self.tile.1)
+    }
+
+    pub(super) fn in_reach(&self, world: &World, worker: &Unit) -> bool {
+        worker.pos.distance_sq(self.center()) <= BUILD_REACH_SQ
+            && world.map.overland_connection(worker.pos, self.center())
+    }
+}
+
+impl crate::TechLevels {
+    pub fn city_limit(self, council: &super::Council) -> usize {
+        1 + usize::from(self.civic)
+            + if council.has(super::Law::FreeCities) {
+                super::Law::CITY_BONUS
+            } else {
+                0
+            }
     }
 }
 
@@ -45,25 +76,44 @@ impl World {
     pub fn city_limit(&self, owner: FactionId) -> usize {
         self.factions
             .get(&owner)
-            .map_or(0, |f| 1 + usize::from(f.tech.civic))
+            .map_or(0, |f| f.tech.city_limit(&f.council))
     }
 
     pub fn city_count(&self, owner: FactionId) -> usize {
         self.cities(owner).count()
     }
 
+    fn projects(&self, owner: FactionId) -> impl Iterator<Item = &ConstructionSite> {
+        self.construction
+            .iter()
+            .filter(move |site| site.owner == owner)
+    }
+
     pub fn construction_sites(
         &self,
         owner: FactionId,
     ) -> impl Iterator<Item = (BuildingKind, (i32, i32), u32)> + '_ {
-        self.construction
-            .values()
-            .filter(move |site| site.owner == owner)
-            .map(|site| (site.kind, site.tile, site.ticks_left))
+        self.projects(owner)
+            .map(|site| (site.kind, site.tile, site.effort.ticks(1)))
+    }
+
+    pub fn building_work(&self, owner: FactionId) -> impl Iterator<Item = BuildingWork> + '_ {
+        self.projects(owner)
+            .filter_map(move |site| site.status(self))
     }
 
     pub(super) fn construction_tiles(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
-        self.construction.values().map(|site| site.tile)
+        self.construction
+            .iter()
+            .map(|site| site.tile)
+            .chain(self.commissions.values().map(|job| job.tile))
+    }
+
+    pub(super) fn pending_wells(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
+        self.construction
+            .iter()
+            .filter(|s| s.kind == BuildingKind::OilWell)
+            .map(|s| s.tile)
     }
 
     fn reserved_count(&self, owner: FactionId, kind: BuildingKind) -> usize {
@@ -77,55 +127,77 @@ impl World {
                 .count()
     }
 
-    pub(super) fn can_found_city(&self, owner: FactionId, tile: (i32, i32)) -> bool {
+    pub(super) fn city_site(
+        &self,
+        owner: FactionId,
+        tile: (i32, i32),
+    ) -> Result<(), super::PlacementBlock> {
         if self.reserved_count(owner, BuildingKind::City) >= self.city_limit(owner) {
-            return false;
+            return Err(super::PlacementBlock::CityLimit);
         }
         let pos = Vec2::from_tile(tile.0, tile.1);
         let min_sq = i64::from(CITY_SPACING).pow(2);
-        self.buildings
+        let clear = self
+            .buildings
             .values()
             .filter(|b| b.kind == BuildingKind::City)
             .all(|city| city.center().distance_sq(pos) >= min_sq)
             && self
                 .construction
-                .values()
+                .iter()
                 .filter(|site| site.kind == BuildingKind::City)
-                .all(|site| Vec2::from_tile(site.tile.0, site.tile.1).distance_sq(pos) >= min_sq)
+                .all(|site| Vec2::from_tile(site.tile.0, site.tile.1).distance_sq(pos) >= min_sq);
+        clear
+            .then_some(())
+            .ok_or(super::PlacementBlock::CitySpacing {
+                tiles: CITY_SPACING / FIXED_SCALE,
+            })
     }
 
     pub(super) fn nearby_city(&self, owner: FactionId, tile: (i32, i32)) -> Option<EntityId> {
         let pos = Vec2::from_tile(tile.0, tile.1);
         self.cities(owner)
+            .filter(|b| self.map.same_landmass(tile, b.tile))
             .map(|b| (b.center().distance_sq(pos), b.id))
             .filter(|(distance, _)| *distance <= i64::from(CITY_ECONOMIC_RADIUS).pow(2))
             .min()
             .map(|(_, id)| id)
     }
 
-    pub(super) fn can_build_market(&self, owner: FactionId, tile: (i32, i32)) -> bool {
-        if self
-            .factions
-            .get(&owner)
-            .is_none_or(|f| f.tech.commerce == 0)
-        {
-            return false;
-        }
-        let Some(city) = self.nearby_city(owner, tile) else {
-            return false;
-        };
-        let built = self
-            .buildings
+    pub(super) fn district_reserved(
+        &self,
+        owner: FactionId,
+        kind: BuildingKind,
+        city: EntityId,
+    ) -> bool {
+        self.buildings
             .values()
-            .filter(|b| b.owner == owner && b.kind == BuildingKind::Market)
-            .map(|b| b.tile);
-        let reserved = self
-            .construction_sites(owner)
-            .filter(|(kind, _, _)| *kind == BuildingKind::Market)
-            .map(|(_, tile, _)| tile);
-        !built
-            .chain(reserved)
-            .any(|market| self.nearby_city(owner, market) == Some(city))
+            .any(|b| b.owner == owner && b.kind == kind && b.economic_city == Some(city))
+            || self
+                .construction
+                .iter()
+                .any(|s| s.owner == owner && s.kind == kind && s.city == Some(city))
+    }
+
+    pub fn building_cost(&self, owner: FactionId, kind: BuildingKind) -> Resources {
+        let mut price = kind.spec().cost;
+        if kind == BuildingKind::City {
+            let added = 50 * self.reserved_count(owner, kind) as i32;
+            price.food += added;
+            price.timber += added;
+        } else if kind == BuildingKind::Market {
+            price.timber += 30 * self.reserved_count(owner, kind) as i32;
+        }
+        let Some(faction) = self.factions.get(&owner) else {
+            return price;
+        };
+        if kind == BuildingKind::City && faction.council.has(super::Law::FreeCities) {
+            price = price.scaled_percent(100 - super::Law::CITY_DISCOUNT);
+        }
+        if faction.council.has(super::Law::PublicWorks) && kind != BuildingKind::Wonder {
+            price = price.scaled_percent(100 - super::Law::BUILD_DISCOUNT);
+        }
+        price
     }
 
     fn build_quote(
@@ -134,41 +206,17 @@ impl World {
         builder: EntityId,
         kind: BuildingKind,
         tile: (i32, i32),
-    ) -> Option<(Resources, u32)> {
-        let worker = self.units.get(&builder)?;
-        if worker.owner != owner
-            || worker.kind != UnitKind::Citizen
-            || self.construction.contains_key(&builder)
-            || !self.can_place_building(owner, kind, tile)
-        {
+    ) -> Option<(Resources, u32, Builder)> {
+        let worker = self.builder_candidate(owner, builder)?;
+        if !self.can_place_building(owner, kind, tile) {
             return None;
         }
-        let count = self.reserved_count(owner, kind) as i32;
-        let mut price = kind.spec().cost;
-        let duration = match kind {
-            BuildingKind::City => {
-                price.food += 50 * count;
-                price.timber += 50 * count;
-                CITY_BUILD_TICKS
-            }
-            BuildingKind::Market => {
-                price.timber += 30 * count;
-                MARKET_BUILD_TICKS
-            }
-            BuildingKind::Watchtower => WATCHTOWER_BUILD_TICKS,
-            BuildingKind::Farm
-            | BuildingKind::Woodcutter
-            | BuildingKind::Mine
-            | BuildingKind::Barracks
-            | BuildingKind::Library
-            | BuildingKind::Wonder
-            | BuildingKind::Stable
-            | BuildingKind::SiegeFactory => return None,
-        };
+        let duration = kind.construction_ticks()?;
+        let price = self.site_cost(owner, kind, tile);
         self.factions[&owner]
             .resources
             .can_afford(price)
-            .then_some((price, duration))
+            .then_some((price, duration, Builder::new(worker)))
     }
 
     pub fn can_start_construction(
@@ -188,80 +236,80 @@ impl World {
         kind: BuildingKind,
         tile: (i32, i32),
     ) {
-        let Some((price, ticks_left)) = self.build_quote(owner, builder, kind, tile) else {
+        let Some((price, ticks_left, lead)) = self.build_quote(owner, builder, kind, tile) else {
             return;
         };
+        let city = self.economic_city_for(owner, kind, tile);
         if let Some(faction) = self.factions.get_mut(&owner)
             && faction.resources.spend(price)
-            && let Some(worker) = self.units.get_mut(&builder)
         {
-            worker.order = Order::Construct;
-            self.construction.insert(
+            self.issue_order(
                 builder,
-                ConstructionSite {
-                    owner,
-                    kind,
-                    tile,
-                    price,
-                    ticks_left,
-                },
+                Order::Construct,
+                Some(Vec2::from_tile(tile.0, tile.1)),
             );
+            self.construction.push(ConstructionSite {
+                owner,
+                kind,
+                tile,
+                price,
+                city,
+                effort: Effort::from_ticks(ticks_left),
+                crew: vec![lead],
+            });
         }
     }
 
-    pub(super) fn step_construction(&mut self) {
-        let mut completed = Vec::new();
-        self.construction.retain(|builder, site| {
-            let Some(faction) = self.factions.get_mut(&site.owner) else {
-                return false;
-            };
-            let worker = self
-                .units
-                .get_mut(builder)
-                .filter(|u| u.order == Order::Construct);
-            let friendly = self.map.owner_at(site.tile.0, site.tile.1) == Some(site.owner);
-            match worker {
-                Some(worker) if friendly => {
-                    if !site.advance(worker, faction.nation.spec().speed_pct) {
-                        return true;
-                    }
-                    worker.order = Order::Idle;
-                    completed.push(*site);
+    pub(super) fn step_construction(&mut self, report: &mut super::TickReport) {
+        let mut sites = std::mem::take(&mut self.construction);
+        let mut changed = false;
+        sites.retain_mut(|site| {
+            site.retain_builders(self);
+            if site.crew.is_empty() || !site.friendly(self) {
+                if let Some(faction) = self.factions.get_mut(&site.owner) {
+                    faction.resources.refund(site.price);
+                    report
+                        .events
+                        .push((site.owner, super::Event::Refunded(site.kind)));
                 }
-                worker => {
-                    faction.resources.food += site.price.food;
-                    faction.resources.timber += site.price.timber;
-                    faction.resources.metal += site.price.metal;
-                    faction.resources.wealth += site.price.wealth;
-                    faction.resources.knowledge += site.price.knowledge;
-                    faction.resources.oil += site.price.oil;
-                    if let Some(worker) = worker {
-                        worker.order = Order::Idle;
-                    }
-                }
+            } else if site.advance(self) {
+                self.complete_site(site, report);
+                changed = true;
+            } else {
+                return true;
             }
+            site.release(self);
             false
         });
-        let mut borders_changed = false;
-        for site in completed {
-            self.spawn_building(site.owner, site.kind, site.tile);
-            borders_changed |= site.kind == BuildingKind::City;
-            if site.kind == BuildingKind::Market
-                && let Some(faction) = self.factions.get_mut(&site.owner)
-            {
-                faction.resources.wealth += 30;
-            }
-        }
-        if borders_changed {
+        self.construction = sites;
+        if changed {
             self.recompute_borders();
+        }
+    }
+
+    fn complete_site(&mut self, site: &ConstructionSite, report: &mut super::TickReport) {
+        let id = self.spawn_building(site.owner, site.kind, site.tile);
+        report
+            .events
+            .push((site.owner, super::Event::Constructed(id)));
+        if let Some(building) = self.buildings.get_mut(&id) {
+            building.economic_city = site.city;
+        }
+        if site.kind == BuildingKind::Market
+            && let Some(faction) = self.factions.get_mut(&site.owner)
+        {
+            faction.resources.wealth += 30;
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    mod crews;
     use super::*;
-    use crate::{Command, TechTrack};
+    use crate::{Command, TICKS_PER_SECOND, TechTrack};
+    const CITY_BUILD_TICKS: u32 = BuildingKind::City.construction_ticks().unwrap();
+    const MARKET_BUILD_TICKS: u32 = BuildingKind::Market.construction_ticks().unwrap();
 
     fn worker_at(world: &mut World, owner: FactionId, tile: (i32, i32)) -> EntityId {
         world.spawn_unit(owner, UnitKind::Citizen, Vec2::from_tile(tile.0, tile.1))
@@ -271,6 +319,46 @@ mod tests {
         for _ in 0..ticks {
             world.step(&[]);
         }
+    }
+
+    #[test]
+    fn work_reports_travel_without_spending_build_ticks_and_only_shows_owned_projects() {
+        let mut world = World::new_skirmish(7, &["Rome", "Shore"]);
+        let owner = FactionId(0);
+        let builder = worker_at(&mut world, owner, (8, 8));
+        let kind = BuildingKind::Market;
+        world.factions.get_mut(&owner).unwrap().tech.commerce = 1;
+        let tile = (11, 9);
+        let command = Command::Construct {
+            builder,
+            kind,
+            tile,
+        };
+        world.apply_command(owner, &command);
+        let work = |w: &World| w.building_work(owner).next().unwrap();
+        assert_eq!(
+            work(&world),
+            BuildingWork {
+                builder,
+                kind,
+                ticks_left: MARKET_BUILD_TICKS,
+                tile,
+                solo_ticks: MARKET_BUILD_TICKS,
+                assigned: 1,
+                on_site: 0
+            }
+        );
+        assert!(world.building_work(FactionId(1)).next().is_none());
+        for _ in 0..10 * TICKS_PER_SECOND {
+            if work(&world).on_site == 1 {
+                break;
+            }
+            world.step(&[]);
+        }
+        assert_eq!(work(&world).on_site, 1);
+        assert_eq!(work(&world).ticks_left, MARKET_BUILD_TICKS);
+        elapse(&mut world, MARKET_BUILD_TICKS);
+        assert!(world.building_work(owner).next().is_none());
     }
 
     #[test]

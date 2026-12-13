@@ -1,6 +1,50 @@
 use serde::{Deserialize, Serialize};
 
-use crate::map::Map;
+use crate::{
+    Age, Building, BuildingKind, EntityId, FactionId, Map, ResourceKind, Vec2, WonderKind,
+};
+use std::collections::BTreeMap;
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Eq, PartialEq)]
+pub struct KnownBuilding {
+    pub id: EntityId,
+    pub tile: (i32, i32),
+    pub kind: BuildingKind,
+    pub owner: FactionId,
+    pub age: Age,
+    pub wonder: Option<WonderKind>,
+    pub capital: bool,
+    pub city_name: Option<crate::sim::CityName>,
+    pub hp: Option<i32>,
+}
+
+impl KnownBuilding {
+    pub(crate) fn report(site: &Building, age: Age, capital: bool) -> Self {
+        Self {
+            id: site.id,
+            tile: site.tile,
+            kind: site.kind,
+            owner: site.owner,
+            age,
+            wonder: site.wonder,
+            city_name: site.city_name,
+            capital,
+            hp: Some(site.hp),
+        }
+    }
+
+    pub fn center(self) -> Vec2 {
+        Vec2::from_tile(self.tile.0, self.tile.1)
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Eq, PartialEq)]
+pub struct KnownDeposit {
+    pub id: EntityId,
+    pub kind: ResourceKind,
+    pub pos: Vec2,
+    pub remaining: Option<i32>,
+}
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Visibility {
@@ -13,7 +57,10 @@ pub enum Visibility {
 pub struct VisionGrid {
     width: i32,
     height: i32,
-    cells: Vec<Visibility>,
+    pub(crate) cells: Vec<Visibility>,
+    pub(crate) structures: BTreeMap<EntityId, KnownBuilding>,
+    pub(crate) deposits: BTreeMap<EntityId, KnownDeposit>,
+    pub(crate) landmarks: BTreeMap<EntityId, crate::sim::LandmarkStatus>,
 }
 
 impl VisionGrid {
@@ -23,6 +70,9 @@ impl VisionGrid {
             width,
             height,
             cells: vec![Visibility::Unexplored; len],
+            structures: BTreeMap::new(),
+            deposits: BTreeMap::new(),
+            landmarks: BTreeMap::new(),
         }
     }
 

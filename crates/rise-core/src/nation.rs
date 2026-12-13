@@ -2,8 +2,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::types::{ResourceKind, Resources};
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash,
+)]
 pub enum Nation {
+    #[default]
     Rome,
     Egypt,
     Greece,
@@ -15,6 +18,7 @@ pub enum Nation {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NationSpec {
     pub name: &'static str,
+    pub(crate) towns: &'static [&'static str],
     pub power_name: &'static str,
     pub summary: &'static str,
     pub attack_pct: i32,
@@ -29,6 +33,20 @@ pub struct NationSpec {
 const NATION_SPECS: [NationSpec; 6] = [
     NationSpec {
         name: "Romans",
+        towns: &[
+            "Roma",
+            "Capua",
+            "Ostia",
+            "Verona",
+            "Ravenna",
+            "Ariminum",
+            "Pisa",
+            "Syracuse",
+            "Tarraco",
+            "Aquileia",
+            "Mediolanum",
+            "Pompeii",
+        ],
         power_name: "Power of Caesar",
         summary: "+15% combat attack, +1 border radius",
         attack_pct: 115,
@@ -41,6 +59,20 @@ const NATION_SPECS: [NationSpec; 6] = [
     },
     NationSpec {
         name: "Egyptians",
+        towns: &[
+            "Memphis",
+            "Thebes",
+            "Alexandria",
+            "Giza",
+            "Amarna",
+            "Rosetta",
+            "Edfu",
+            "Sais",
+            "Heliopolis",
+            "Abydos",
+            "Tanis",
+            "Aswan",
+        ],
         power_name: "Power of the Nile",
         summary: "+30% Food yield, +1 border radius",
         attack_pct: 100,
@@ -53,6 +85,10 @@ const NATION_SPECS: [NationSpec; 6] = [
     },
     NationSpec {
         name: "Greeks",
+        towns: &[
+            "Athens", "Sparta", "Corinth", "Argos", "Delphi", "Rhodes", "Knossos", "Mycenae",
+            "Megara", "Naxos", "Chalcis", "Ephesus",
+        ],
         power_name: "Power of Philosophy",
         summary: "-15% research/age cost, +25% Knowledge",
         attack_pct: 100,
@@ -65,6 +101,20 @@ const NATION_SPECS: [NationSpec; 6] = [
     },
     NationSpec {
         name: "Chinese",
+        towns: &[
+            "Chang'an",
+            "Luoyang",
+            "Nanjing",
+            "Hangzhou",
+            "Beijing",
+            "Chengdu",
+            "Suzhou",
+            "Kaifeng",
+            "Guangzhou",
+            "Yangzhou",
+            "Xiamen",
+            "Kunming",
+        ],
         power_name: "Power of Culture",
         summary: "+1 starting Citizen, 20% faster training",
         attack_pct: 100,
@@ -77,8 +127,22 @@ const NATION_SPECS: [NationSpec; 6] = [
     },
     NationSpec {
         name: "Persians",
+        towns: &[
+            "Persepolis",
+            "Susa",
+            "Ecbatana",
+            "Pasargadae",
+            "Isfahan",
+            "Shiraz",
+            "Tabriz",
+            "Yazd",
+            "Kerman",
+            "Bam",
+            "Ray",
+            "Nishapur",
+        ],
         power_name: "Power of Ceremony",
-        summary: "+25% Wealth yield, +2 border radius",
+        summary: "+25% Wealth, +2 border radius, half market fees",
         attack_pct: 100,
         speed_pct: 100,
         train_time_pct: 100,
@@ -89,9 +153,13 @@ const NATION_SPECS: [NationSpec; 6] = [
     },
     NationSpec {
         name: "Japanese",
+        towns: &[
+            "Kyoto", "Nara", "Edo", "Osaka", "Kamakura", "Nagoya", "Kanazawa", "Nagasaki",
+            "Sendai", "Himeji", "Kobe", "Sakai",
+        ],
         power_name: "Power of Bushido",
-        summary: "+20% combat attack, +15% unit speed",
-        attack_pct: 120,
+        summary: "+10% combat attack, +15% unit speed",
+        attack_pct: 110,
         speed_pct: 115,
         train_time_pct: 100,
         research_cost_pct: 100,
@@ -123,8 +191,19 @@ impl Nation {
         Self::ALL[(self as usize + 1) % Self::ALL.len()]
     }
 
+    pub const fn market_fee(self, base: i32) -> i32 {
+        match self {
+            Self::Persia => base / 2,
+            Self::Rome | Self::Egypt | Self::Greece | Self::China | Self::Japan => base,
+        }
+    }
+
     pub fn scale_research_cost(self, cost: Resources) -> Resources {
         cost.scaled_percent(self.spec().research_cost_pct)
+    }
+
+    pub const fn yield_rate(self, kind: ResourceKind, amount: i32) -> i32 {
+        amount * self.resource_yield_pct(kind) / 100
     }
 
     pub const fn resource_yield_pct(self, kind: ResourceKind) -> i32 {

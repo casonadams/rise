@@ -19,11 +19,13 @@ impl Objective {
             (
                 Self::Rally(_),
                 Order::Attack(_)
+                | Order::Duty(_)
                 | Order::Construct
                 | Order::Gather(_)
                 | Order::Work(_)
                 | Order::Garrison { .. }
                 | Order::Trade(_)
+                | Order::Fish(_)
                 | Order::DeployMerchant { .. },
             ) => true,
         }
@@ -37,13 +39,19 @@ impl Objective {
     }
 }
 
-pub(super) fn retake_capital(world: &World, siege: CapitalSiege) -> Option<Command> {
+pub(super) fn retake_capital(
+    world: &World,
+    responder: crate::FactionId,
+    siege: CapitalSiege,
+) -> Option<Command> {
     let city = world.buildings.get(&siege.city)?;
     let center = city.center();
     let guard = world
         .units
         .values()
-        .filter(|u| u.owner != siege.defender && u.kind.is_combatant() && u.hp > 0)
+        .filter(|u| {
+            world.hostile(u.owner, siege.defender) && u.kind.is_land_combatant() && u.hp > 0
+        })
         .filter(|u| in_capture_range(center, u.pos))
         .filter(|u| {
             let (x, y) = u.pos.to_tile();
@@ -61,7 +69,8 @@ pub(super) fn retake_capital(world: &World, siege: CapitalSiege) -> Option<Comma
     let units: Vec<_> = world
         .units
         .values()
-        .filter(|u| u.owner == siege.defender && u.kind.is_combatant() && u.hp > 0)
+        .filter(|u| u.owner == responder && u.kind.is_land_combatant() && u.hp > 0)
+        .filter(|u| responder == siege.defender || u.order == Order::Idle)
         .filter(|unit| objective.needs_order(unit))
         .map(|unit| unit.id)
         .collect();

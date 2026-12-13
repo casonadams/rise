@@ -1,0 +1,18 @@
+RISE
+
+Extract the whole folder before starting. You need Python 3 and a browser
+with WebAssembly. Solo play uses the files on this computer. Online games
+need an internet connection and the same build on every computer.
+
+On macOS, double-click Play Rise.command. On Windows, run Play Rise.cmd.
+On Linux or macOS, you can also run python3 play.py in this folder.
+Leave the terminal open while playing. Press Ctrl+C there when finished.
+
+If the browser does not open, visit http://127.0.0.1:4173/rise/
+Use the same browser profile and address to keep your saves and medals.
+
+Choose Learn to play for First Harvest or Free Play to explore on your own.
+Space pauses a solo game. Press Q to scout, C to find your city and L to
+find your Library. Open Menu to save or see How to play.
+
+The field guide and screenshots are in the docs folder.

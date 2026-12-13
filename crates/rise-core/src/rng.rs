@@ -26,7 +26,7 @@ impl Rng {
 
     pub fn below(&mut self, bound: usize) -> usize {
         debug_assert!(bound > 0);
-        (self.next_u64() as usize) % bound
+        (self.next_u64() % bound as u64) as usize
     }
 
     pub fn range_i32(&mut self, min: i32, max_exclusive: i32) -> i32 {

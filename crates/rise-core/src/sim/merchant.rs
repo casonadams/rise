@@ -1,9 +1,7 @@
 use super::{ECONOMY_INTERVAL, ResearchProject, Unit, World, credit_income, rate_amount};
 use crate::rare::{RareKind, RareSite};
-use crate::types::{
-    Age, EntityId, FactionId, MerchantDeployment, Order, ResourceKind, TICKS_PER_SECOND, UnitKind,
-};
-use crate::{FIXED_SCALE, Nation, Rng, Vec2, Visibility};
+use crate::types::{EntityId, FactionId, MerchantDeployment, Order, TICKS_PER_SECOND, UnitKind};
+use crate::{FIXED_SCALE, Rng, Vec2, Visibility};
 
 const DEPLOY_TICKS: u16 = 10 * TICKS_PER_SECOND as u16;
 const DEPLOY_REACH_SQ: i64 = (FIXED_SCALE as i64).pow(2);
@@ -39,7 +37,7 @@ impl World {
     }
 
     fn place_rare(&mut self, kind: RareKind, tile: (i32, i32)) -> bool {
-        if !self.map.is_passable(tile.0, tile.1)
+        if !self.map.terrain_at(tile.0, tile.1).is_land()
             || self.rare_occupies(tile)
             || self.buildings.values().any(|b| b.tile == tile)
             || self.nodes.values().any(|node| node.pos.to_tile() == tile)
@@ -100,18 +98,29 @@ impl World {
     }
 
     pub(super) fn order_merchant(&mut self, owner: FactionId, merchant: EntityId, site: EntityId) {
-        if !self.rare_sites.get(&site).is_some_and(|rare| self.rare_discovered(owner, rare)) || self.units.values().any(|unit| {
-            unit.owner == owner && matches!(unit.order, Order::DeployMerchant { site: target, .. } if target == site)
-        }) { return; }
-        if let Some(unit) = self
+        let Some(target) = self
+            .rare_sites
+            .get(&site)
+            .filter(|r| self.rare_discovered(owner, r))
+        else {
+            return;
+        };
+        if self.units.values().any(|unit| {
+            unit.owner == owner
+                && matches!(unit.order, Order::DeployMerchant { site: id, .. } if id == site)
+        }) {
+            return;
+        }
+        if self
             .units
-            .get_mut(&merchant)
-            .filter(|u| u.owner == owner && u.kind == UnitKind::Merchant)
+            .get(&merchant)
+            .is_some_and(|u| u.owner == owner && u.kind == UnitKind::Merchant)
         {
-            unit.order = Order::DeployMerchant {
+            let order = Order::DeployMerchant {
                 site,
                 deployment: MerchantDeployment::Approaching,
             };
+            self.issue_order(merchant, order, Some(target.pos));
         }
     }
 
@@ -122,15 +131,11 @@ impl World {
         deployment: MerchantDeployment,
     ) {
         let target = self.rare_sites[&site].pos;
-        let speed = self.effective_speed(unit);
-        let Some(merchant) = self.units.get_mut(&unit.id) else {
-            return;
-        };
         let deployment = match deployment {
             MerchantDeployment::Approaching
-                if merchant.pos.distance_sq(target) > DEPLOY_REACH_SQ =>
+                if unit.pos.distance_sq(target) > DEPLOY_REACH_SQ || self.embarked(unit) =>
             {
-                merchant.pos = merchant.pos.step_toward(target, speed);
+                self.advance_toward(unit, target);
                 MerchantDeployment::Approaching
             }
             MerchantDeployment::Approaching => MerchantDeployment::SettingUp(DEPLOY_TICKS),
@@ -139,7 +144,9 @@ impl World {
             }
             MerchantDeployment::SettingUp(ticks) => MerchantDeployment::SettingUp(ticks - 1),
         };
-        merchant.order = Order::DeployMerchant { site, deployment };
+        if let Some(merchant) = self.units.get_mut(&unit.id) {
+            merchant.order = Order::DeployMerchant { site, deployment };
+        }
     }
 
     pub(super) fn step_rare_income(&mut self) {
@@ -153,26 +160,14 @@ impl World {
             let Some(faction) = self.factions.get_mut(&unit.owner).filter(|f| !f.defeated) else {
                 continue;
             };
-            for resource in site.kind.spec().income {
-                let unlocked = match resource {
-                    ResourceKind::Metal => faction.age >= Age::Classical,
-                    ResourceKind::Knowledge => {
-                        faction.age >= Age::Classical || faction.nation == Nation::Greece
-                    }
-                    ResourceKind::Food
-                    | ResourceKind::Timber
-                    | ResourceKind::Wealth
-                    | ResourceKind::Oil => true,
-                };
-                if unlocked {
-                    credit_income(
-                        faction,
-                        &mut self.income,
-                        resource,
-                        rate_amount(10, self.tick),
-                        self.tick,
-                    );
-                }
+            for resource in site.kind.production(faction.age, faction.nation) {
+                credit_income(
+                    faction,
+                    &mut self.income,
+                    resource,
+                    rate_amount(faction.merchant_rate(resource), self.tick),
+                    self.tick,
+                );
             }
         }
     }

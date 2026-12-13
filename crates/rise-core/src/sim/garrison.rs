@@ -1,9 +1,7 @@
-use std::collections::BTreeSet;
-
 use super::{CityStatus, Unit, World};
 use crate::fixed::{FIXED_SCALE, Vec2};
 use crate::types::{
-    BuildingKind, EntityId, FactionId, GarrisonAssignment, Order, ShelterOrder, UnitKind,
+    BuildingKind, EntityId, FactionId, Order, ShelterOrder, UnitKind, WorkerAssignment,
 };
 
 const CAPACITY: usize = 8;
@@ -17,21 +15,13 @@ pub(super) enum ReleaseMode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GarrisonStatus {
     pub occupied: usize,
+    pub approaching: usize,
     pub capacity: usize,
 }
 
-fn saved_assignment(order: Order) -> Option<GarrisonAssignment> {
-    match order {
-        Order::Work(id) => Some(GarrisonAssignment::Work(id)),
-        Order::Gather(id) => Some(GarrisonAssignment::Gather(id)),
-        Order::Garrison { resume, .. } => resume,
-        Order::Idle
-        | Order::MoveTo(_)
-        | Order::Attack(_)
-        | Order::AttackMove { .. }
-        | Order::Construct
-        | Order::Trade(_)
-        | Order::DeployMerchant { .. } => None,
+impl GarrisonStatus {
+    pub fn sheltering(self) -> usize {
+        self.occupied + self.approaching
     }
 }
 
@@ -49,40 +39,81 @@ impl World {
     }
 
     pub fn city_garrison(&self, id: EntityId) -> Option<GarrisonStatus> {
-        (self.city_status(id) == Some(CityStatus::Secure)
-            && self.buildings.get(&id).is_some_and(|city| city.hp > 0))
-        .then(|| GarrisonStatus {
-            occupied: self.garrisons.get(&id).map_or(0, |units| units.len()),
+        self.secure_shelter(id).then(|| GarrisonStatus {
+            occupied: self.sheltered_count(id),
+            approaching: self.evacuees(id).count(),
             capacity: CAPACITY,
         })
     }
 
-    fn friendly_shelter(&self, owner: FactionId, city: EntityId) -> bool {
-        self.city_garrison(city).is_some()
+    pub fn town_bell_workers(&self, city: EntityId) -> Vec<EntityId> {
+        let Some(status) = self.city_garrison(city) else {
+            return Vec::new();
+        };
+        let slots = status.capacity.saturating_sub(status.sheltering());
+        if slots == 0 {
+            return Vec::new();
+        }
+        let shelter = &self.buildings[&city];
+        let mut nearby = self
+            .units
+            .values()
+            .filter(|u| u.kind == UnitKind::Citizen && u.owner == shelter.owner && u.hp > 0)
+            .filter(|u| matches!(u.order, Order::Idle | Order::Gather(_) | Order::Work(_)))
+            .filter(|u| self.nearby_city(u.owner, u.pos.to_tile()) == Some(city))
+            .map(|u| (u.pos.distance_sq(shelter.center()), u.id))
+            .collect::<Vec<_>>();
+        nearby.sort_unstable();
+        nearby.into_iter().take(slots).map(|(_, id)| id).collect()
+    }
+
+    fn secure_shelter(&self, city: EntityId) -> bool {
+        self.city_status(city) == Some(CityStatus::Secure)
             && self
                 .buildings
                 .get(&city)
-                .is_some_and(|b| b.owner == owner && b.kind == BuildingKind::City)
+                .is_some_and(|b| b.kind == BuildingKind::City && b.hp > 0)
+    }
+
+    fn sheltered_count(&self, city: EntityId) -> usize {
+        self.garrisons.get(&city).map_or(0, |units| units.len())
+    }
+
+    fn evacuees(
+        &self,
+        city: EntityId,
+    ) -> impl Iterator<Item = (EntityId, Option<WorkerAssignment>)> {
+        self.units.values().filter_map(move |u| {
+            let Order::Garrison {
+                city: target,
+                resume,
+            } = u.order
+            else {
+                return None;
+            };
+            (target == city).then_some((u.id, resume))
+        })
+    }
+
+    fn friendly_shelter(&self, owner: FactionId, city: EntityId) -> bool {
+        self.secure_shelter(city) && self.buildings[&city].owner == owner
     }
 
     fn order_garrison(&mut self, actor: FactionId, units: &[EntityId], city: EntityId) {
-        if !self.friendly_shelter(actor, city)
-            || self
-                .city_garrison(city)
-                .is_some_and(|status| status.occupied >= status.capacity)
-        {
+        if !self.friendly_shelter(actor, city) || self.sheltered_count(city) >= CAPACITY {
             return;
         }
         for id in units {
-            if let Some(unit) = self.units.get_mut(id)
+            if let Some(unit) = self.units.get(id)
                 && unit.owner == actor
                 && unit.kind == UnitKind::Citizen
                 && unit.hp > 0
             {
-                unit.order = Order::Garrison {
+                let order = Order::Garrison {
                     city,
-                    resume: saved_assignment(unit.order),
+                    resume: unit.order.saved_assignment(),
                 };
+                self.issue_order(*id, order, Some(self.buildings[&city].center()));
             }
         }
     }
@@ -91,34 +122,28 @@ impl World {
         &mut self,
         unit: &Unit,
         city: EntityId,
-        resume: Option<GarrisonAssignment>,
+        resume: Option<WorkerAssignment>,
     ) {
         if unit.hp <= 0 {
             return;
         }
         if !self.friendly_shelter(unit.owner, city) {
-            self.resume_garrison_assignment(unit.id, unit.owner, resume);
+            self.resume_assignment(unit.id, unit.owner, resume);
             return;
         }
         let center = self.buildings[&city].center();
-        if unit.pos.distance_sq(center) > i64::from(FIXED_SCALE).pow(2) {
-            let next = unit.pos.step_toward(center, self.effective_speed(unit));
-            if let Some(worker) = self.units.get_mut(&unit.id) {
-                worker.pos = next;
-            }
+        if unit.pos.distance_sq(center) > i64::from(FIXED_SCALE).pow(2) || self.embarked(unit) {
+            self.advance_toward(unit, center);
             return;
         }
-        if self
-            .city_garrison(city)
-            .is_some_and(|status| status.occupied >= status.capacity)
-        {
-            self.resume_garrison_assignment(unit.id, unit.owner, resume);
+        if self.sheltered_count(city) >= CAPACITY {
+            self.resume_assignment(unit.id, unit.owner, resume);
             return;
         }
         if let Some(mut worker) = self.units.remove(&unit.id) {
             worker.order = match resume {
-                Some(GarrisonAssignment::Work(id)) => Order::Work(id),
-                Some(GarrisonAssignment::Gather(id)) => Order::Gather(id),
+                Some(WorkerAssignment::Work(id)) => Order::Work(id),
+                Some(WorkerAssignment::Gather(id)) => Order::Gather(id),
                 None => Order::Idle,
             };
             self.garrisons
@@ -131,6 +156,12 @@ impl World {
     fn order_ungarrison(&mut self, actor: FactionId, city: EntityId) {
         if self.friendly_shelter(actor, city) {
             self.eject_garrison(city, ReleaseMode::RestoreAssignment);
+            let returning = self.evacuees(city).collect::<Vec<_>>();
+            for (id, job) in returning {
+                if self.units[&id].owner == actor {
+                    self.resume_assignment(id, actor, job);
+                }
+            }
         }
     }
 
@@ -147,56 +178,17 @@ impl World {
             },
             |building| building.tile,
         );
-        let mut occupied: BTreeSet<_> = self
-            .buildings
-            .values()
-            .map(|b| b.tile)
-            .chain(self.units.values().map(|u| u.pos.to_tile()))
-            .collect();
+        let center = Vec2::from_tile(origin.0, origin.1);
         for (_, mut unit) in units {
-            let max_radius = self.map.width.max(self.map.height);
-            let tile = (0..=max_radius)
-                .find_map(|radius| {
-                    let (ox, oy) = origin;
-                    (oy - radius..=oy + radius)
-                        .flat_map(|y| {
-                            (ox - radius..=ox + radius).filter_map(move |x| {
-                                ((x - ox).abs().max((y - oy).abs()) == radius).then_some((x, y))
-                            })
-                        })
-                        .find(|&(x, y)| self.map.is_passable(x, y) && !occupied.contains(&(x, y)))
-                })
-                .unwrap_or(origin);
-            occupied.insert(tile);
-            unit.pos = Vec2::from_tile(tile.0, tile.1);
-            let assignment = saved_assignment(unit.order);
+            unit.pos = self.deployment_position(unit.kind, center);
+            let assignment = unit.order.saved_assignment();
             unit.order = Order::Idle;
             let id = unit.id;
             let owner = unit.owner;
             self.units.insert(id, unit);
             if mode == ReleaseMode::RestoreAssignment {
-                self.resume_garrison_assignment(id, owner, assignment);
+                self.resume_assignment(id, owner, assignment);
             }
-        }
-    }
-
-    fn resume_garrison_assignment(
-        &mut self,
-        id: EntityId,
-        owner: FactionId,
-        assignment: Option<GarrisonAssignment>,
-    ) {
-        if let Some(unit) = self.units.get_mut(&id) {
-            unit.order = Order::Idle;
-        }
-        match assignment {
-            Some(GarrisonAssignment::Work(building)) => self.order_work(owner, &[id], building),
-            Some(GarrisonAssignment::Gather(node))
-                if self.nodes.get(&node).is_some_and(|n| n.remaining > 0) =>
-            {
-                self.order_gather(owner, &[id], node)
-            }
-            _ => {}
         }
     }
 
@@ -244,6 +236,74 @@ mod tests {
             !world.units.contains_key(&worker),
             "worker did not reach city"
         );
+    }
+
+    #[test]
+    fn bell_prioritizes_local_workers_and_preserves_explicit_orders() {
+        let (mut world, owner, city, worker) = setup();
+        let center = world.buildings[&city].center();
+        let mut ids = Vec::new();
+        for u in world
+            .units
+            .values_mut()
+            .filter(|u| u.kind == UnitKind::Citizen && u.id != worker)
+        {
+            u.pos = center;
+            if u.owner == owner {
+                ids.push(u.id);
+            }
+        }
+        world.units.get_mut(&ids[0]).unwrap().order = Order::Construct;
+        world.units.get_mut(&ids[1]).unwrap().order = Order::MoveTo(center);
+        let loc = Vec2::from_tile(38, 38);
+        world.units.get_mut(&ids[2]).unwrap().pos = loc;
+        let mut expected = ids[3..].to_vec();
+        expected.push(worker);
+        let units = world.town_bell_workers(city);
+        assert_eq!(units, expected);
+        world.apply_command(
+            owner,
+            &Command::Shelter {
+                city,
+                order: ShelterOrder::Enter(units),
+            },
+        );
+        assert_eq!(
+            world.city_garrison(city).unwrap().approaching,
+            expected.len()
+        );
+        assert!(world.town_bell_workers(city).is_empty());
+        world.step(&[(
+            owner,
+            Command::Shelter {
+                city,
+                order: ShelterOrder::Release,
+            },
+        )]);
+        assert_eq!(world.city_garrison(city).unwrap().sheltering(), 0);
+    }
+
+    #[test]
+    fn calling_off_an_evacuation_also_restores_workers_still_on_the_way() {
+        let (mut world, owner, city, worker) = setup();
+        let job = world.units[&worker].order;
+        world.apply_command(
+            owner,
+            &Command::Shelter {
+                city,
+                order: ShelterOrder::Enter(vec![worker]),
+            },
+        );
+        assert!(matches!(world.units[&worker].order, Order::Garrison { .. }));
+        let release = Command::Shelter {
+            city,
+            order: ShelterOrder::Release,
+        };
+        world.apply_command(FactionId(1), &release);
+        assert!(matches!(world.units[&worker].order, Order::Garrison { .. }));
+        world.apply_command(owner, &release);
+        assert_eq!(world.units[&worker].order, job);
+        assert_eq!(world.city_garrison(city).unwrap().occupied, 0);
     }
 
     #[test]

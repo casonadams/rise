@@ -6,7 +6,7 @@ use std::fmt;
 use std::time::Duration;
 
 use async_channel::{Receiver, Sender};
-use iroh::endpoint::QuicTransportConfig;
+use iroh::endpoint::{QuicTransportConfig, SendStream};
 use iroh::{Endpoint, EndpointId};
 
 pub use directory::{Directory, PkarrDirectory, RECORD_REFRESH, claim_code, keep_published};
@@ -16,7 +16,7 @@ pub use host::{HostEvent, HostTransport};
 use crate::code::RoomCode;
 use crate::protocol::{FrameError, PlayerId, ToGuest, ToHost, decode, encode};
 
-pub const ALPN: &[u8] = b"rise/13";
+pub const ALPN: &[u8] = b"rise/37";
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub fn quic_config() -> QuicTransportConfig {
@@ -52,6 +52,8 @@ impl fmt::Display for NetError {
     }
 }
 
+impl std::error::Error for NetError {}
+
 impl From<FrameError> for NetError {
     fn from(err: FrameError) -> Self {
         Self::Frame(err)
@@ -68,6 +70,7 @@ pub async fn join_room(
     directory: &impl Directory,
     code: RoomCode,
     name: String,
+    nation: rise_core::Nation,
 ) -> Result<GuestLink, NetError> {
     let host_id = directory.resolve(code).await?;
     let conn = endpoint
@@ -80,20 +83,23 @@ pub async fn join_room(
         .map_err(|e| NetError::Stream(e.to_string()))?;
 
     let proof = code.join_proof(host_id.as_bytes(), endpoint.id().as_bytes());
-    let hello = encode(&ToHost::Hello { name, proof })?;
+    let hello = encode(&ToHost::Hello {
+        name,
+        nation,
+        proof,
+    })?;
     write_frame(&mut send, &hello).await?;
 
     let (out_tx, out_rx) = async_channel::unbounded::<ToHost>();
     let (in_tx, in_rx) = async_channel::unbounded::<ToGuest>();
 
+    let endpoint = endpoint.clone();
     n0_future::task::spawn(async move {
-        while let Ok(msg) = out_rx.recv().await {
-            let Ok(bytes) = encode(&msg) else { break };
-            if write_frame(&mut send, &bytes).await.is_err() {
-                break;
-            }
+        if let Err(error) = send_orders(&mut send, &out_rx).await {
+            conn.close(1u8.into(), error.to_string().as_bytes());
         }
-        let _ = send.finish();
+        // The endpoint must outlive the last queued frame and its acknowledgement.
+        drop(endpoint);
     });
 
     n0_future::task::spawn(async move {
@@ -111,4 +117,23 @@ pub async fn join_room(
         tx: out_tx,
         rx: in_rx,
     })
+}
+
+async fn send_orders(send: &mut SendStream, orders: &Receiver<ToHost>) -> Result<(), NetError> {
+    loop {
+        let order = match orders.recv().await {
+            Ok(order) => order,
+            Err(async_channel::RecvError) => ToHost::Leave,
+        };
+        write_frame(send, &encode(&order)?).await?;
+        if order == ToHost::Leave {
+            break;
+        }
+    }
+    send.finish().map_err(|e| NetError::Stream(e.to_string()))?;
+    match send.stopped().await {
+        Ok(None) => Ok(()),
+        Ok(Some(_)) => Err(NetError::Closed),
+        Err(error) => Err(NetError::Stream(error.to_string())),
+    }
 }
